@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using StudyCafe.Companion.Core;
+using StudyCafe.Companion.Input;
 using StudyCafe.Companion.Taskbar;
 using StudyCafe.Companion.Themes;
 using StudyCafe.Companion.Tray;
@@ -17,8 +18,10 @@ public partial class App : Application
     private TimerCountdownEngine? _timerEngine;
     private TaskbarWindow? _taskbarWindow;
     private TrayIconManager? _trayManager;
-    private LocalLoopbackService? _loopbackService;
+    private SupabaseAuthService? _authService;
     private SupabaseRealtimeService? _supabaseService;
+    private FocusReminderEngine? _focusReminderEngine;
+    private GlobalInputHook? _inputHook;
 
     private static readonly string LogPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -45,7 +48,7 @@ public partial class App : Application
         DispatcherUnhandledException += (s, args) =>
         {
             Log($"[FATAL] Dispatcher Unhandled: {args.Exception}");
-            args.Handled = true; // Prevent crash if recoverable
+            args.Handled = true;
         };
 
         TaskScheduler.UnobservedTaskException += (s, args) =>
@@ -104,32 +107,67 @@ public partial class App : Application
 
         try
         {
-            // Initialize Settings
             var settings = AppSettings.Current;
+            AppSettings.StartWatching();
+            AppSettings.SettingsChanged += newSettings =>
+            {
+                Dispatcher.Invoke(() =>
+                {
+                    _focusReminderEngine?.UpdateSettings(newSettings);
+                    _taskbarWindow?.SetFocusReminderChecked(newSettings.FocusReminderEnabled);
+                    _trayManager?.SetFocusReminderChecked(newSettings.FocusReminderEnabled);
+                    Log($"Settings reloaded from settings.json: InitialMins={newSettings.FocusReminderInitialMinutes}, RepeatMins={newSettings.FocusReminderRepeatMinutes}, Enabled={newSettings.FocusReminderEnabled}");
+                });
+            };
             Log("Settings loaded");
 
-            // Initialize Themes
             _themeWatcher = new ThemeWatcher();
             ApplyTheme(_themeWatcher.Current.IsLight);
-            _themeWatcher.Changed += (_, snapshot) => Dispatcher.Invoke(() => ApplyTheme(snapshot.IsLight));
+            _themeWatcher.Changed += (_, snapshot) => Dispatcher.Invoke(() =>
+            {
+                ApplyTheme(snapshot.IsLight);
+            });
             Log("ThemeWatcher initialized");
 
-            // Initialize Timer Engine
             _timerEngine = new TimerCountdownEngine();
             Log("TimerCountdownEngine initialized");
 
-            // Initialize UI Windows
             _taskbarWindow = new TaskbarWindow();
             _taskbarWindow.Initialize();
             Log("TaskbarWindow initialized and attached");
 
-            // Initialize System Tray
             _trayManager = new TrayIconManager();
             Log("TrayIconManager initialized");
 
-            // Hook timer updates to UI and Tray
+            _focusReminderEngine = new FocusReminderEngine(settings);
+            _focusReminderEngine.ReminderTriggered += mins =>
+            {
+                Dispatcher.Invoke(() =>
+                {
+                    _trayManager?.ShowFocusReminderNotification(mins);
+                });
+            };
+
+            _inputHook = new GlobalInputHook();
+            _inputHook.InputActivityDetected += () =>
+            {
+                _focusReminderEngine.RecordInput();
+            };
+            _inputHook.Start();
+            Log("GlobalInputHook and FocusReminderEngine initialized");
+
+            _trayManager.FocusReminderToggled += enabled =>
+            {
+                _taskbarWindow?.SetFocusReminderChecked(enabled);
+            };
+            _taskbarWindow.FocusReminderToggled += enabled =>
+            {
+                _trayManager?.SetFocusReminderChecked(enabled);
+            };
+
             _timerEngine.StateChanged += (formattedTime, phase, participants, isPaused) =>
             {
+                _focusReminderEngine?.UpdateTimerState(phase, isPaused);
                 Dispatcher.Invoke(() =>
                 {
                     _taskbarWindow.UpdateTimerState(formattedTime, phase, participants, isPaused);
@@ -137,12 +175,77 @@ public partial class App : Application
                 });
             };
 
-            // Initialize Local Loopback (HTTP port 47800)
-            _loopbackService = new LocalLoopbackService(_timerEngine, settings.LoopbackPort);
-            Log($"LocalLoopbackService started on port {settings.LoopbackPort}");
+            _authService = new SupabaseAuthService(settings);
+            _authService.AuthStateChanged += auth =>
+            {
+                Dispatcher.Invoke(() =>
+                {
+                    _taskbarWindow.UpdateAuthState(auth);
+                    _trayManager.UpdateAuthState(auth);
+                });
+            };
 
-            // Initialize Supabase Realtime Service
-            _supabaseService = new SupabaseRealtimeService(_timerEngine);
+            void TriggerSignIn()
+            {
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await _authService.SignInWithGoogleAsync();
+                    }
+                    catch (Exception ex)
+                    {
+                        Log($"Sign-in error: {ex.Message}");
+                    }
+                });
+            }
+
+            void ReopenSignIn()
+            {
+                _authService.ReopenSignInBrowser();
+            }
+
+            void CopySignInLink()
+            {
+                var url = _authService.ActiveAuthorizeUrl;
+                if (!string.IsNullOrWhiteSpace(url))
+                {
+                    try { System.Windows.Clipboard.SetText(url); } catch { }
+                }
+            }
+
+            void CancelSignIn()
+            {
+                _authService.CancelSignIn();
+            }
+
+            void TriggerSignOut()
+            {
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await _authService.SignOutAsync();
+                    }
+                    catch (Exception ex)
+                    {
+                        Log($"Sign-out error: {ex.Message}");
+                    }
+                });
+            }
+
+            _taskbarWindow.SignInRequested += TriggerSignIn;
+            _taskbarWindow.ReopenSignInRequested += ReopenSignIn;
+            _taskbarWindow.CopySignInLinkRequested += CopySignInLink;
+            _taskbarWindow.CancelSignInRequested += CancelSignIn;
+            _taskbarWindow.SignOutRequested += TriggerSignOut;
+            _trayManager.SignInRequested += TriggerSignIn;
+            _trayManager.ReopenSignInRequested += ReopenSignIn;
+            _trayManager.CopySignInLinkRequested += CopySignInLink;
+            _trayManager.CancelSignInRequested += CancelSignIn;
+            _trayManager.SignOutRequested += TriggerSignOut;
+
+            _supabaseService = new SupabaseRealtimeService(settings, _authService, _timerEngine);
             _ = Task.Run(async () =>
             {
                 try
@@ -154,6 +257,7 @@ public partial class App : Application
                     Log($"Failed to start Supabase realtime: {ex.Message}");
                 }
             });
+
             Log("App startup completed successfully");
         }
         catch (Exception ex)
@@ -183,8 +287,10 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        _inputHook?.Dispose();
+        _focusReminderEngine?.Dispose();
         _supabaseService?.Dispose();
-        _loopbackService?.Dispose();
+        _authService?.Dispose();
         _trayManager?.Dispose();
         _themeWatcher?.Dispose();
 

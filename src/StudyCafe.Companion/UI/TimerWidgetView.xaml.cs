@@ -9,16 +9,29 @@ namespace StudyCafe.Companion.UI;
 
 public partial class TimerWidgetView : UserControl
 {
-    private string _currentPhase = "idle";
-    private string _currentTime = "Study Cafe";
+    private string _currentPhase = "signed_out";
+    private string _currentTime = "Sign in";
     private int _participantCount = 0;
     private bool _isPaused = false;
+    private bool _isSignedIn = false;
+    private bool _isSigningIn = false;
+
+    public event Action? SignInRequested;
+    public event Action? ReopenSignInRequested;
+    public event Action? CopySignInLinkRequested;
+    public event Action? CancelSignInRequested;
+    public event Action? SignOutRequested;
+    public event Action<bool>? FocusReminderToggled;
 
     public TimerWidgetView()
     {
         InitializeComponent();
         WidgetToolTip.CustomPopupPlacementCallback = CustomToolTipPlacement;
-        Loaded += (_, _) => UpdateAutostartMenuState();
+        Loaded += (_, _) =>
+        {
+            UpdateAutostartMenuState();
+            UpdateFocusReminderMenuState();
+        };
     }
 
     private CustomPopupPlacement[] CustomToolTipPlacement(Size popupSize, Size targetSize, Point offset)
@@ -40,6 +53,37 @@ public partial class TimerWidgetView : UserControl
         return Math.Ceiling(DesiredSize.Width);
     }
 
+    public void UpdateAuthState(AuthStateSnapshot auth)
+    {
+        _isSignedIn = auth.IsSignedIn;
+        _isSigningIn = auth.IsSigningIn;
+
+        Dispatcher.Invoke(() =>
+        {
+            if (auth.IsSignedIn)
+            {
+                MenuSignIn.Visibility = Visibility.Collapsed;
+                MenuCopySignInLink.Visibility = Visibility.Collapsed;
+                MenuCancelSignIn.Visibility = Visibility.Collapsed;
+                MenuSignOut.Visibility = Visibility.Visible;
+                MenuAccount.Header = string.IsNullOrWhiteSpace(auth.UserLabel)
+                    ? "Signed in"
+                    : $"Signed in as {auth.UserLabel}";
+                MenuAccount.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                MenuSignIn.Header = auth.IsSigningIn ? "Open Sign-in Page Again" : "Sign in with Google";
+                MenuSignIn.IsEnabled = true;
+                MenuSignIn.Visibility = Visibility.Visible;
+                MenuCopySignInLink.Visibility = auth.IsSigningIn ? Visibility.Visible : Visibility.Collapsed;
+                MenuCancelSignIn.Visibility = auth.IsSigningIn ? Visibility.Visible : Visibility.Collapsed;
+                MenuSignOut.Visibility = Visibility.Collapsed;
+                MenuAccount.Visibility = Visibility.Collapsed;
+            }
+        });
+    }
+
     public void UpdateState(string formattedTime, string phase, int participants, bool isPaused)
     {
         _currentTime = formattedTime;
@@ -51,14 +95,28 @@ public partial class TimerWidgetView : UserControl
         {
             TimeText.Text = formattedTime;
 
-            // Pick logo stroke color based on phase
             Brush phaseBrush;
             string phaseLabel;
 
-            if (phase == "work")
+            if (phase == "signed_out")
+            {
+                phaseBrush = (Brush)FindResource("PhaseIdleBrush");
+                phaseLabel = "Signed out";
+            }
+            else if (phase == "signing_in")
+            {
+                phaseBrush = (Brush)FindResource("PhaseIdleBrush");
+                phaseLabel = "Signing in";
+            }
+            else if (phase == "work")
             {
                 phaseBrush = (Brush)FindResource("PhaseFocusBrush");
                 phaseLabel = isPaused ? "Focus (Paused)" : "Focus";
+            }
+            else if (phase == "work_overtime")
+            {
+                phaseBrush = (Brush)FindResource("PhaseFocusBrush");
+                phaseLabel = "Focus Overtime";
             }
             else if (phase == "break")
             {
@@ -73,7 +131,7 @@ public partial class TimerWidgetView : UserControl
             else if (phase == "left_table")
             {
                 phaseBrush = (Brush)FindResource("PhaseBreakEndedBrush");
-                phaseLabel = "Left Table";
+                phaseLabel = "Not at a table";
             }
             else
             {
@@ -86,20 +144,25 @@ public partial class TimerWidgetView : UserControl
             string personWord = participants == 1 ? "person" : "people";
             string tooltipText = phase switch
             {
+                "signed_out" => "Study Cafe • Click to sign in with Google",
+                "signing_in" => "Study Cafe • Complete sign-in in your browser",
                 "work" => isPaused
                     ? $"Study Cafe • Focus (Paused) • {formattedTime} • {participants} {personWord} studying"
                     : $"Study Cafe • Focus ({formattedTime}) • {participants} {personWord} studying",
+                "work_overtime" => $"Study Cafe • Focus Overtime ({formattedTime}) • {participants} {personWord} studying",
                 "break" => isPaused
                     ? $"Study Cafe • Break (Paused) • {formattedTime} • {participants} {personWord} resting"
                     : $"Study Cafe • Break ({formattedTime}) • {participants} {personWord} resting",
-                "left_table" => $"Study Cafe • Left Table ({formattedTime})",
+                "left_table" => $"Study Cafe • Not at a table ({formattedTime})",
                 _ => participants > 0
-                    ? $"Study Cafe • Break Over ({formattedTime}) • {participants} {personWord} studying"
+                    ? $"Study Cafe • Break Over ({formattedTime}) • {participants} {personWord} at table"
                     : $"Study Cafe • Break Over ({formattedTime}) • Ready to focus",
             };
 
             WidgetToolTip.Content = tooltipText;
-            MenuStatus.Header = $"Study Cafe • {phaseLabel} ({formattedTime})";
+            MenuStatus.Header = phase is "signed_out" or "signing_in"
+                ? $"Study Cafe • {phaseLabel}"
+                : $"Study Cafe • {phaseLabel} ({formattedTime})";
         });
     }
 
@@ -132,8 +195,47 @@ public partial class TimerWidgetView : UserControl
         {
             HoverBorder.SetResourceReference(Border.BackgroundProperty, "WidgetBackgroundHover");
             HoverBorder.SetResourceReference(Border.BorderBrushProperty, "WidgetBorderHover");
-            OpenStudyCafeInBrowser();
+
+            if (!_isSignedIn && _isSigningIn)
+            {
+                ReopenSignInRequested?.Invoke();
+            }
+            else if (!_isSignedIn)
+            {
+                SignInRequested?.Invoke();
+            }
+            else
+            {
+                OpenStudyCafeInBrowser();
+            }
         }
+    }
+
+    private void OnSignInClick(object sender, RoutedEventArgs e)
+    {
+        if (_isSigningIn)
+        {
+            ReopenSignInRequested?.Invoke();
+        }
+        else
+        {
+            SignInRequested?.Invoke();
+        }
+    }
+
+    private void OnCopySignInLinkClick(object sender, RoutedEventArgs e)
+    {
+        CopySignInLinkRequested?.Invoke();
+    }
+
+    private void OnCancelSignInClick(object sender, RoutedEventArgs e)
+    {
+        CancelSignInRequested?.Invoke();
+    }
+
+    private void OnSignOutClick(object sender, RoutedEventArgs e)
+    {
+        SignOutRequested?.Invoke();
     }
 
     private void OnOpenInBrowserClick(object sender, RoutedEventArgs e)
@@ -143,24 +245,12 @@ public partial class TimerWidgetView : UserControl
 
     private static void OpenStudyCafeInBrowser()
     {
-        try
+        var url = AppSettings.Current.WebUrl;
+        if (string.IsNullOrWhiteSpace(url))
         {
-            var url = AppSettings.Current.WebUrl;
-            if (string.IsNullOrWhiteSpace(url))
-            {
-                url = "https://thestudycafe.vercel.app";
-            }
-
-            Process.Start(new ProcessStartInfo
-            {
-                FileName = url,
-                UseShellExecute = true,
-            });
+            url = AppSettings.DefaultWebUrl;
         }
-        catch (Exception ex)
-        {
-            Debug.WriteLine($"Failed to open browser: {ex.Message}");
-        }
+        BrowserLauncher.OpenUrl(url);
     }
 
     private void UpdateAutostartMenuState()
@@ -168,10 +258,36 @@ public partial class TimerWidgetView : UserControl
         MenuAutostart.IsChecked = AutostartHelper.IsEnabled();
     }
 
+    private void UpdateFocusReminderMenuState()
+    {
+        MenuFocusReminder.IsChecked = AppSettings.Current.FocusReminderEnabled;
+    }
+
+    public void SetFocusReminderChecked(bool isChecked)
+    {
+        if (MenuFocusReminder.IsChecked != isChecked)
+        {
+            MenuFocusReminder.IsChecked = isChecked;
+        }
+    }
+
     private void OnAutostartClick(object sender, RoutedEventArgs e)
     {
         bool enable = MenuAutostart.IsChecked;
         AutostartHelper.SetEnabled(enable);
+    }
+
+    private void OnFocusReminderClick(object sender, RoutedEventArgs e)
+    {
+        bool enable = MenuFocusReminder.IsChecked;
+        AppSettings.Current.FocusReminderEnabled = enable;
+        AppSettings.Current.Save();
+        FocusReminderToggled?.Invoke(enable);
+    }
+
+    private void OnOpenSettingsClick(object sender, RoutedEventArgs e)
+    {
+        AppSettings.OpenConfigFileInEditor();
     }
 
     private void OnExitClick(object sender, RoutedEventArgs e)

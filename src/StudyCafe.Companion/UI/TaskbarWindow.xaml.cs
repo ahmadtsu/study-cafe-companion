@@ -5,6 +5,7 @@ using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Threading;
 using Microsoft.Win32;
+using StudyCafe.Companion.Core;
 using StudyCafe.Companion.Taskbar;
 using StudyCafe.Companion.Themes;
 
@@ -91,6 +92,15 @@ public partial class TaskbarWindow : Window
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
         SystemEvents.SessionSwitch += OnSessionSwitch;
+
+        WidgetView.FocusReminderToggled += enabled => FocusReminderToggled?.Invoke(enabled);
+    }
+
+    public event Action<bool>? FocusReminderToggled;
+
+    public void SetFocusReminderChecked(bool isChecked)
+    {
+        WidgetView.SetFocusReminderChecked(isChecked);
     }
 
     public void Initialize()
@@ -115,6 +125,41 @@ public partial class TaskbarWindow : Window
 
     private string _lastPhase = "";
     private double _lastReportedWidth = 0;
+
+    public event Action? SignInRequested
+    {
+        add => WidgetView.SignInRequested += value;
+        remove => WidgetView.SignInRequested -= value;
+    }
+
+    public event Action? ReopenSignInRequested
+    {
+        add => WidgetView.ReopenSignInRequested += value;
+        remove => WidgetView.ReopenSignInRequested -= value;
+    }
+
+    public event Action? CopySignInLinkRequested
+    {
+        add => WidgetView.CopySignInLinkRequested += value;
+        remove => WidgetView.CopySignInLinkRequested -= value;
+    }
+
+    public event Action? CancelSignInRequested
+    {
+        add => WidgetView.CancelSignInRequested += value;
+        remove => WidgetView.CancelSignInRequested -= value;
+    }
+
+    public event Action? SignOutRequested
+    {
+        add => WidgetView.SignOutRequested += value;
+        remove => WidgetView.SignOutRequested -= value;
+    }
+
+    public void UpdateAuthState(AuthStateSnapshot auth)
+    {
+        WidgetView.UpdateAuthState(auth);
+    }
 
     public void UpdateTimerState(string formattedTime, string phase, int participants, bool isPaused)
     {

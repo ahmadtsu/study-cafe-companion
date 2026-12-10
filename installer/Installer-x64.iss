@@ -5,7 +5,7 @@
 #define PublishDir "..\publish"
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.5"
+  #define MyAppVersion "2.0.0"
 #endif
 
 #define ArchitecturesAllowed "x64os"

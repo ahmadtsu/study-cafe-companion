@@ -28,15 +28,24 @@
                                 </Grid.ColumnDefinitions>
                                 <ContentPresenter x:Name="Icon" Grid.Column="0" Margin="0,0,6,0"
                                                   ContentSource="Icon" VerticalAlignment="Center" />
+                                <TextBlock x:Name="CheckMark" Grid.Column="0" Text="✓"
+                                           Foreground="{DynamicResource ContextMenuItemForeground}"
+                                           FontSize="11" FontWeight="Bold"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center"
+                                           Visibility="Collapsed" />
                                 <ContentPresenter x:Name="HeaderHost" Grid.Column="1"
                                                   ContentSource="Header" VerticalAlignment="Center"
                                                   RecognizesAccessKey="True" />
                             </Grid>
                         </Border>
                         <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="CheckMark" Property="Visibility" Value="Visible" />
+                            </Trigger>
                             <Trigger Property="IsHighlighted" Value="True">
                                 <Setter TargetName="Border" Property="Background" Value="{DynamicResource ContextMenuItemBackgroundHover}" />
                                 <Setter Property="Foreground" Value="{DynamicResource ContextMenuItemForegroundHover}" />
+                                <Setter TargetName="CheckMark" Property="Foreground" Value="{DynamicResource ContextMenuItemForegroundHover}" />
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter Property="Opacity" Value="0.5" />
@@ -134,10 +143,17 @@
         </Grid.ToolTip>
         <Grid.ContextMenu>
             <ContextMenu x:Name="Menu">
-                <MenuItem x:Name="MenuStatus" Header="Study Cafe • Ready" IsEnabled="False" FontWeight="SemiBold" />
+                <MenuItem x:Name="MenuStatus" Header="Study Cafe • Signed out" IsEnabled="False" FontWeight="SemiBold" />
+                <MenuItem x:Name="MenuAccount" Header="" IsEnabled="False" Visibility="Collapsed" />
                 <Separator />
+                <MenuItem x:Name="MenuSignIn" Header="Sign in with Google" Click="OnSignInClick" />
+                <MenuItem x:Name="MenuCopySignInLink" Header="Copy Sign-in Link" Click="OnCopySignInLinkClick" Visibility="Collapsed" />
+                <MenuItem x:Name="MenuCancelSignIn" Header="Cancel Sign-in" Click="OnCancelSignInClick" Visibility="Collapsed" />
+                <MenuItem x:Name="MenuSignOut" Header="Sign out" Click="OnSignOutClick" Visibility="Collapsed" />
                 <MenuItem Header="Open Study Cafe in Browser" Click="OnOpenInBrowserClick" />
                 <MenuItem x:Name="MenuAutostart" Header="Start with Windows" IsCheckable="True" Click="OnAutostartClick" />
+                <MenuItem x:Name="MenuFocusReminder" Header="Focus Reminders" IsCheckable="True" Click="OnFocusReminderClick" />
+                <MenuItem Header="Edit Settings (settings.json)" Click="OnOpenSettingsClick" />
                 <Separator />
                 <MenuItem Header="Exit" Click="OnExitClick" />
             </ContextMenu>

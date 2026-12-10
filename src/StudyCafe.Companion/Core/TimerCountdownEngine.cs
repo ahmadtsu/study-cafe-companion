@@ -4,347 +4,272 @@ namespace StudyCafe.Companion.Core;
 
 public sealed class TimerCountdownEngine
 {
-    private readonly DispatcherTimer _timer;
+    private enum EngineMode
+    {
+        SignedOut,
+        SigningIn,
+        LeftTable,
+        Table,
+    }
+
+    private readonly DispatcherTimer? _timer;
     private readonly object _lock = new();
 
-    private string _phase = "idle";
+    private EngineMode _mode = EngineMode.SignedOut;
+    private string _tablePhase = "idle";
     private int _durationSec = 25 * 60;
-    private long? _startedAt;
-    private bool _isPaused;
-    private int? _pausedRemainingSec;
+    private long? _phaseStartedAtMs;
+    private long? _pausedAtMs;
+    private int _pausedTotalSec;
     private int _participants;
-    private long? _breakZeroReachedAt;
-    private long? _workZeroReachedAt;
-    private long? _leftTableAt;
-    private long _nonFocusSince = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+    private long? _leftTableAtMs;
+    private long _nonFocusSinceMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+    private long _serverOffsetMs;
 
     public event Action<string, string, int, bool>? StateChanged;
 
-    public TimerCountdownEngine()
+    public TimerCountdownEngine(bool startTimer = true)
     {
-        _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-        _timer.Tick += (_, _) => Tick();
-        _timer.Start();
+        if (startTimer)
+        {
+            _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+            _timer.Tick += (_, _) => Tick();
+            _timer.Start();
+        }
     }
 
-    public void ApplyRoomState(RoomStateModel state)
+    public void RecordServerNow(long serverNowMs, long? localNowMsOverride = null)
+    {
+        long localNow = localNowMsOverride ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        lock (_lock)
+        {
+            _serverOffsetMs = serverNowMs - localNow;
+        }
+    }
+
+    public void SetSignedOut(long? localNowMsOverride = null)
     {
         lock (_lock)
         {
-            _phase = state.Phase;
-            _durationSec = state.DurationSec;
-            _startedAt = state.StartedAt;
-            _isPaused = state.IsPaused;
-            _pausedRemainingSec = state.PausedRemainingSec;
-
-            if (state.Phase == "work")
-            {
-                _workZeroReachedAt = state.WorkZeroReachedAt;
-                _breakZeroReachedAt = null;
-                _leftTableAt = null;
-            }
-            else if (state.Phase == "break")
-            {
-                _workZeroReachedAt = null;
-                _breakZeroReachedAt = state.BreakZeroReachedAt;
-                _leftTableAt = null;
-            }
-            else if (state.Phase == "left_table")
-            {
-                if (state.LeftTableAt.HasValue)
-                {
-                    _leftTableAt = state.LeftTableAt.Value;
-                }
-            }
-            else // idle or break_ended
-            {
-                if (state.BreakZeroReachedAt.HasValue)
-                {
-                    _breakZeroReachedAt = state.BreakZeroReachedAt.Value;
-                }
-
-                if (state.WorkZeroReachedAt.HasValue)
-                {
-                    _workZeroReachedAt = state.WorkZeroReachedAt.Value;
-                }
-
-                if (state.LeftTableAt.HasValue)
-                {
-                    _leftTableAt = state.LeftTableAt.Value;
-                }
-            }
-
-            long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-
-            if (_phase == "left_table" && _leftTableAt == null)
-            {
-                _leftTableAt = now;
-            }
-
-            if (_phase == "break_ended" && _breakZeroReachedAt == null)
-            {
-                if (_startedAt.HasValue && _durationSec > 0)
-                {
-                    long scheduledEnd = _startedAt.Value + (long)_durationSec * 1000;
-                    _breakZeroReachedAt = scheduledEnd <= now ? scheduledEnd : now;
-                }
-                else
-                {
-                    _breakZeroReachedAt = _nonFocusSince <= now ? _nonFocusSince : now;
-                }
-            }
-
-            if (state.Participants != null)
-            {
-                _participants = state.Participants.Count;
-            }
+            _mode = EngineMode.SignedOut;
+            _tablePhase = "idle";
+            _phaseStartedAtMs = null;
+            _pausedAtMs = null;
+            _pausedTotalSec = 0;
+            _participants = 0;
+            _leftTableAtMs = null;
         }
-        Tick();
+        Tick(localNowMsOverride);
     }
 
-    public void HandlePomoStart(int durationMinutes, long startedAt)
+    public void SetSigningIn(long? localNowMsOverride = null)
     {
         lock (_lock)
         {
-            _phase = "work";
-            _durationSec = durationMinutes * 60;
-            _startedAt = startedAt;
-            _isPaused = false;
-            _pausedRemainingSec = null;
-            _breakZeroReachedAt = null;
-            _workZeroReachedAt = null;
-            _leftTableAt = null;
-            _nonFocusSince = startedAt + (long)_durationSec * 1000;
+            _mode = EngineMode.SigningIn;
+            _participants = 0;
         }
-        Tick();
+        Tick(localNowMsOverride);
     }
 
-    public void HandleBreakStart(int durationMinutes, long startedAt)
+    public void HandleNotSeated(long? localNowMsOverride = null)
     {
+        long localNow = localNowMsOverride ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         lock (_lock)
         {
-            _phase = "break";
-            _durationSec = durationMinutes * 60;
-            _startedAt = startedAt;
-            _isPaused = false;
-            _pausedRemainingSec = null;
-            _breakZeroReachedAt = null;
-            _workZeroReachedAt = null;
-            _leftTableAt = null;
-            _nonFocusSince = startedAt + (long)_durationSec * 1000;
-        }
-        Tick();
-    }
-
-    public void HandleBreakEnded(long? breakZeroReachedAt = null)
-    {
-        lock (_lock)
-        {
-            _phase = "break_ended";
-            _leftTableAt = null;
-            long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            if (breakZeroReachedAt.HasValue)
+            long serverNow = localNow + _serverOffsetMs;
+            if (_mode != EngineMode.LeftTable)
             {
-                _breakZeroReachedAt = Math.Min(breakZeroReachedAt.Value, now);
+                _mode = EngineMode.LeftTable;
+                _leftTableAtMs ??= _nonFocusSinceMs <= serverNow ? _nonFocusSinceMs : serverNow;
             }
-            else if (_breakZeroReachedAt == null)
+            _tablePhase = "idle";
+            _phaseStartedAtMs = null;
+            _pausedAtMs = null;
+            _pausedTotalSec = 0;
+            _participants = 0;
+        }
+        Tick(localNow);
+    }
+
+    public void HandleLeaveTable(long? leftTableAtServerMs = null, long? localNowMsOverride = null)
+    {
+        long localNow = localNowMsOverride ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        lock (_lock)
+        {
+            long serverNow = localNow + _serverOffsetMs;
+            long leaveMs = leftTableAtServerMs ?? serverNow;
+            if (leaveMs > serverNow) leaveMs = serverNow;
+
+            _mode = EngineMode.LeftTable;
+            _tablePhase = "idle";
+            _phaseStartedAtMs = null;
+            _pausedAtMs = null;
+            _pausedTotalSec = 0;
+            _participants = 0;
+            _leftTableAtMs = leaveMs;
+            _nonFocusSinceMs = leaveMs;
+        }
+        Tick(localNow);
+    }
+
+    public void ApplyTableRow(SupabaseTableRow row, int? participantCount = null, long? localNowMsOverride = null)
+    {
+        long localNow = localNowMsOverride ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        lock (_lock)
+        {
+            if (row.ServerNow.HasValue)
             {
-                if (_startedAt.HasValue && _durationSec > 0)
+                _serverOffsetMs = row.ServerNow.Value.ToUnixTimeMilliseconds() - localNow;
+            }
+
+            long serverNow = localNow + _serverOffsetMs;
+            string previousPhase = _mode == EngineMode.Table ? _tablePhase : "idle";
+
+            _mode = EngineMode.Table;
+            _tablePhase = string.IsNullOrWhiteSpace(row.Phase) ? "idle" : row.Phase;
+            _durationSec = row.PhaseDurationSec is > 0
+                ? row.PhaseDurationSec.Value
+                : (row.WorkMinutes > 0 ? row.WorkMinutes : 25) * 60;
+            _phaseStartedAtMs = row.PhaseStartedAt?.ToUnixTimeMilliseconds();
+            _pausedAtMs = row.PausedAt?.ToUnixTimeMilliseconds();
+            _pausedTotalSec = Math.Max(0, row.PausedTotalSec);
+            _leftTableAtMs = null;
+
+            if (_tablePhase is "work" or "break")
+            {
+                if (_phaseStartedAtMs.HasValue)
                 {
-                    long scheduledEnd = _startedAt.Value + (long)_durationSec * 1000;
-                    _breakZeroReachedAt = scheduledEnd <= now ? scheduledEnd : now;
-                }
-                else
-                {
-                    _breakZeroReachedAt = _nonFocusSince <= now ? _nonFocusSince : now;
+                    _nonFocusSinceMs = _phaseStartedAtMs.Value + ((long)_durationSec + _pausedTotalSec) * 1000L;
                 }
             }
-        }
-        Tick();
-    }
-
-    public void HandleLeaveTable(long? leftTableAt = null)
-    {
-        lock (_lock)
-        {
-            _phase = "left_table";
-            _leftTableAt = leftTableAt ?? _leftTableAt ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            _isPaused = false;
-            _pausedRemainingSec = null;
-        }
-        Tick();
-    }
-
-    public void HandleTogglePause(bool isPaused, int? pausedRemainingSec, long? pausedAt)
-    {
-        lock (_lock)
-        {
-            _isPaused = isPaused;
-            _pausedRemainingSec = pausedRemainingSec;
-            if (_phase == "idle" && isPaused)
+            else if (previousPhase is "work" or "break")
             {
-                _phase = "work";
+                _nonFocusSinceMs = serverNow;
+            }
+
+            if (participantCount.HasValue)
+            {
+                _participants = Math.Max(0, participantCount.Value);
             }
         }
-        Tick();
+        Tick(localNow);
     }
 
-    public void HandleReset()
+    public void SetParticipantCount(int count, long? localNowMsOverride = null)
     {
         lock (_lock)
         {
-            _phase = "idle";
-            _startedAt = null;
-            _isPaused = false;
-            _pausedRemainingSec = null;
-            _breakZeroReachedAt = null;
-            _workZeroReachedAt = null;
-            _leftTableAt = null;
-            _nonFocusSince = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            _participants = Math.Max(0, count);
         }
-        Tick();
+        Tick(localNowMsOverride);
     }
 
-    public void SetParticipantCount(int count)
+    public void Tick(long? localNowMsOverride = null)
     {
-        lock (_lock)
-        {
-            _participants = count;
-        }
-        Tick();
-    }
-
-    public void Tick()
-    {
-        string phase;
+        EngineMode mode;
+        string tablePhase;
         int durationSec;
-        long? startedAt;
-        bool isPaused;
-        int? pausedRemainingSec;
+        long? phaseStartedAtMs;
+        long? pausedAtMs;
+        int pausedTotalSec;
         int participants;
-        long? breakZeroReachedAt;
-        long? workZeroReachedAt;
-        long? leftTableAt;
-        long nonFocusSince;
+        long? leftTableAtMs;
+        long nonFocusSinceMs;
+        long serverOffsetMs;
 
         lock (_lock)
         {
-            phase = _phase;
+            mode = _mode;
+            tablePhase = _tablePhase;
             durationSec = _durationSec;
-            startedAt = _startedAt;
-            isPaused = _isPaused;
-            pausedRemainingSec = _pausedRemainingSec;
+            phaseStartedAtMs = _phaseStartedAtMs;
+            pausedAtMs = _pausedAtMs;
+            pausedTotalSec = _pausedTotalSec;
             participants = _participants;
-            breakZeroReachedAt = _breakZeroReachedAt;
-            workZeroReachedAt = _workZeroReachedAt;
-            leftTableAt = _leftTableAt;
-            nonFocusSince = _nonFocusSince;
+            leftTableAtMs = _leftTableAtMs;
+            nonFocusSinceMs = _nonFocusSinceMs;
+            serverOffsetMs = _serverOffsetMs;
         }
 
-        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        string formatted;
-
-        if (isPaused && pausedRemainingSec.HasValue)
+        if (mode == EngineMode.SignedOut)
         {
-            formatted = FormatSeconds(pausedRemainingSec.Value);
+            StateChanged?.Invoke("Sign in", "signed_out", 0, false);
+            return;
         }
-        else if (phase == "left_table")
-        {
-            long leaveTime = leftTableAt ?? nonFocusSince;
-            if (leaveTime > now) leaveTime = now;
-            long overtimeMs = Math.Max(0, now - leaveTime);
-            int elapsedSec = (int)(overtimeMs / 1000);
 
-            formatted = FormatSeconds(elapsedSec);
+        if (mode == EngineMode.SigningIn)
+        {
+            StateChanged?.Invoke("Signing in...", "signing_in", 0, false);
+            return;
         }
-        else if (phase == "break" || phase == "break_ended")
+
+        long localNow = localNowMsOverride ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        long serverNow = localNow + serverOffsetMs;
+
+        if (mode == EngineMode.LeftTable)
         {
-            long elapsedMs = startedAt.HasValue ? Math.Max(0, now - startedAt.Value) : 0;
-            int elapsedSec = (int)(elapsedMs / 1000);
+            long leaveTime = leftTableAtMs ?? nonFocusSinceMs;
+            if (leaveTime > serverNow) leaveTime = serverNow;
+            int elapsedSec = (int)Math.Max(0, (serverNow - leaveTime) / 1000);
+            StateChanged?.Invoke(FormatSeconds(elapsedSec), "left_table", 0, false);
+            return;
+        }
 
-            bool isOver = phase == "break_ended" || (startedAt.HasValue && elapsedSec >= durationSec);
+        // Seated at a table: compute timer state matching study-cafe-3 roomEngine.ts
+        if (tablePhase == "work" && phaseStartedAtMs.HasValue)
+        {
+            bool isPaused = pausedAtMs.HasValue;
+            long effectiveNow = isPaused ? pausedAtMs!.Value : serverNow;
+            int elapsedSec = Math.Max(0, (int)Math.Floor((effectiveNow - phaseStartedAtMs.Value) / 1000.0) - pausedTotalSec);
 
-            if (isOver)
-            {
-                if (phase != "break_ended")
-                {
-                    phase = "break_ended";
-                    lock (_lock)
-                    {
-                        _phase = "break_ended";
-                        if (_breakZeroReachedAt == null && startedAt.HasValue)
-                        {
-                            long scheduledEnd = startedAt.Value + (long)durationSec * 1000;
-                            _breakZeroReachedAt = scheduledEnd <= now ? scheduledEnd : now;
-                        }
-                        breakZeroReachedAt = _breakZeroReachedAt;
-                    }
-                }
-
-                long breakEndMs = breakZeroReachedAt ?? (startedAt.HasValue ? startedAt.Value + (long)durationSec * 1000 : nonFocusSince);
-                if (breakEndMs > now) breakEndMs = now;
-                long overtimeMs = Math.Max(0, now - breakEndMs);
-                int postBreakSec = (int)(overtimeMs / 1000);
-
-                formatted = FormatSeconds(postBreakSec);
-            }
-            else
+            if (isPaused)
             {
                 int remainingSec = Math.Max(0, durationSec - elapsedSec);
-                formatted = FormatSeconds(remainingSec);
+                StateChanged?.Invoke(FormatSeconds(remainingSec), "work", participants, true);
+                return;
             }
-        }
-        else if (phase == "work" && startedAt.HasValue)
-        {
-            long elapsedMs = Math.Max(0, now - startedAt.Value);
-            int elapsedSec = (int)(elapsedMs / 1000);
 
             if (elapsedSec >= durationSec)
             {
-                // Work session completed! Immediately switch to red timer counting elapsed overtime
-                phase = "break_ended";
-                lock (_lock)
-                {
-                    _phase = "break_ended";
-                    long scheduledEnd = startedAt.Value + (long)durationSec * 1000;
-                    long zeroPoint = workZeroReachedAt ?? scheduledEnd;
-                    _breakZeroReachedAt ??= (zeroPoint <= now ? zeroPoint : now);
-                    breakZeroReachedAt = _breakZeroReachedAt;
-                }
-
-                long workEndMs = breakZeroReachedAt ?? (startedAt.Value + (long)durationSec * 1000);
-                if (workEndMs > now) workEndMs = now;
-                long overtimeMs = Math.Max(0, now - workEndMs);
-                int postWorkSec = (int)(overtimeMs / 1000);
-
-                formatted = FormatSeconds(postWorkSec);
+                int overtimeSec = elapsedSec - durationSec;
+                string formatted = overtimeSec == 0 ? "00:00" : $"+{FormatSeconds(overtimeSec)}";
+                StateChanged?.Invoke(formatted, "work_overtime", participants, false);
+                return;
             }
-            else
-            {
-                int remainingSec = Math.Max(0, durationSec - elapsedSec);
-                formatted = FormatSeconds(remainingSec);
-            }
+
+            int remaining = durationSec - elapsedSec;
+            StateChanged?.Invoke(FormatSeconds(remaining), "work", participants, false);
+            return;
         }
-        else
+
+        if (tablePhase == "break" && phaseStartedAtMs.HasValue)
         {
-            // Idle / ready / no active countdown:
-            // Red timer is ALWAYS running so user feels regret if they didn't run a timer
-            long idleStart = breakZeroReachedAt ?? leftTableAt ?? nonFocusSince;
-            if (idleStart > now) idleStart = now;
-            long elapsedMs = Math.Max(0, now - idleStart);
-            int elapsedSec = (int)(elapsedMs / 1000);
+            int elapsedSec = Math.Max(0, (int)Math.Floor((serverNow - phaseStartedAtMs.Value) / 1000.0) - pausedTotalSec);
+            if (elapsedSec >= durationSec)
+            {
+                int postBreakSec = elapsedSec - durationSec;
+                StateChanged?.Invoke(FormatSeconds(postBreakSec), "break_ended", participants, false);
+                return;
+            }
 
-            phase = "break_ended";
-            formatted = FormatSeconds(elapsedSec);
+            int remaining = durationSec - elapsedSec;
+            StateChanged?.Invoke(FormatSeconds(remaining), "break", participants, false);
+            return;
         }
 
-        StateChanged?.Invoke(formatted, phase, participants, isPaused);
+        // Table is idle: red timer counts elapsed non-focus time
+        long idleStart = nonFocusSinceMs;
+        if (idleStart > serverNow) idleStart = serverNow;
+        int idleSec = (int)Math.Max(0, (serverNow - idleStart) / 1000);
+        StateChanged?.Invoke(FormatSeconds(idleSec), "break_ended", participants, false);
     }
 
     private static string FormatSeconds(int totalSec)
     {
-        int mins = totalSec / 60;
-        int secs = totalSec % 60;
+        int safe = Math.Max(0, totalSec);
+        int mins = safe / 60;
+        int secs = safe % 60;
         if (mins >= 60)
         {
             int hrs = mins / 60;

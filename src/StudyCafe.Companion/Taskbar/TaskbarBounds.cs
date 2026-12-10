@@ -80,7 +80,7 @@ internal static class TaskbarBounds
         double midTaskbar = taskbarRectPx.Left + (taskbarRectPx.Width * 0.4);
         double trayLeft = relevantObstacles
             .Select(o => o.Left)
-            .Where(x => x >= Math.Max(midTaskbar, gapStart))
+            .Where(x => x >= midTaskbar)
             .Append(taskbarRectPx.Right)
             .Min();
 

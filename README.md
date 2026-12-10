@@ -38,11 +38,11 @@
   * Features the exact Windows 11 Fluent tooltip design matching the system tray's *"Show hidden icons"* card.
   * Mathematically centered directly above the widget pill, floating 10 DIP above the taskbar with soft drop shadow and rounded corners.
 * ⏱️ **Drift-Free Live Countdown**:
-  * Accurate to the millisecond, rendering crisp tabular numbers in `Segoe UI Variable`.
-  * Distinct phase indicators: **Focus** (terracotta `#E06D53`), **Break** (sage green `#5EAA8D`), **Break Over** (alert red `#EF4444` counting time spent outside the break), and **Ready** (neutral gray).
-* 🔄 **Zero-Config Real-Time Sync**:
-  * **Local HTTP Loopback (`127.0.0.1:47800`)**: Browser tabs in Study Cafe instantly sync timer state to the companion without any setup.
-  * **Supabase Realtime**: Connects as a listener-only peer to room broadcasts for remote synchronization.
+  * Server-clock-adjusted countdown rendering crisp tabular numbers in `Segoe UI Variable`.
+  * Distinct phase indicators: **Focus / Focus Overtime** (terracotta `#E06D53`), **Break** (sage green `#5EAA8D`), **Break Over / Not at a table** (alert red `#EF4444` counting elapsed non-focus time), and **Signed out** (neutral gray).
+* 🔄 **Direct Authenticated Supabase Realtime Sync**:
+  * Sign in once with Google (PKCE OAuth via your default browser; tokens encrypted locally with Windows DPAPI).
+  * Subscribes directly to your private `user:<uid>` and `table:<id>` Supabase Realtime channels — zero browser-to-localhost polling and works across browsers and devices.
 * 🚀 **Zero-Overhead & High Performance**:
   * Event-driven UIA (`TaskbarLayoutProbe`) and WinEvent hooks (`EVENT_OBJECT_LOCATIONCHANGE`).
   * Never wastes CPU cycles polling in the background.
@@ -82,8 +82,8 @@ For users who prefer a standalone setup:
 
 | Action | Control | Description |
 | :--- | :--- | :--- |
-| **Open Study Cafe** | <kbd>Left Click</kbd> on Widget | Launches Study Cafe in your default web browser. |
-| **Context Menu** | <kbd>Right Click</kbd> on Widget | Opens the quick menu showing detailed room status and options. |
+| **Sign in / Open Study Cafe** | <kbd>Left Click</kbd> on Widget | Signs in with Google when signed out; opens Study Cafe in your default browser once signed in. |
+| **Context Menu** | <kbd>Right Click</kbd> on Widget | Opens the quick menu showing status, account sign-in/sign-out, and options. |
 | **Tray Icon** | <kbd>Double Click</kbd> on Tray Icon | Opens Study Cafe in your default web browser. |
 | **Start with Windows** | <kbd>Right Click</kbd> $\rightarrow$ Toggle | Enables or disables Windows startup autostart via registry. |
 | **Exit** | <kbd>Right Click</kbd> $\rightarrow$ Exit | Gracefully closes the taskbar companion and frees taskbar space. |
@@ -106,29 +106,34 @@ Run `StudyCafe.Companion.exe` from PowerShell or Command Prompt with optional fl
 
 ```mermaid
 flowchart TD
-    subgraph Browser["Study Cafe Web App"]
-        TimerEngine["Pomo Timer Engine"]
-        PostClient["HTTP Sync Client"]
-        TimerEngine -->|Every tick / state change| PostClient
+    subgraph Supabase["Supabase (Study Cafe Backend)"]
+        Auth["Supabase Auth (Google OAuth + PKCE)"]
+        DB["Postgres (tables & table_members)"]
+        UserChan["Private Realtime: user:<uid>"]
+        TableChan["Private Realtime: table:<table_id>"]
+        DB -->|table_members trigger| UserChan
+        DB -->|tables state_version trigger| TableChan
     end
 
     subgraph Companion["Study Cafe Companion (Taskbar)"]
-        Loopback["Local Loopback Server (Port 47800)"]
-        SupaListener["Supabase Realtime Listener"]
+        AuthSvc["SupabaseAuthService (DPAPI tokens)"]
+        RtSvc["SupabaseRealtimeService (Phoenix WS)"]
         Countdown["TimerCountdownEngine"]
         TaskbarWin["TaskbarWindow (Docked in Shell_TrayWnd)"]
         Tray["TrayIconManager"]
 
-        Loopback -->|Local broadcast| Countdown
-        SupaListener -.->|Remote fallback| Countdown
+        AuthSvc -->|JWT + Refresh| RtSvc
+        RtSvc -->|Table state & presence| Countdown
         Countdown -->|Updates UI| TaskbarWin
         Countdown -->|Updates Tray| Tray
     end
 
-    PostClient -->|POST /sync| Loopback
+    AuthSvc <-->|PKCE sign-in / refresh| Auth
+    UserChan -->|membership: joined / moved / left| RtSvc
+    TableChan -->|state + read-only presence| RtSvc
 ```
 
-* **Local Loopback (`http://127.0.0.1:47800/sync`)**: The web app sends lightweight state payloads (`{ duration, startedAt, phase, isPaused, participants }`) directly to localhost. If the companion is running, sync is immediate (<1ms latency) with zero network traffic.
+* **Direct Supabase Sync (Zero Website Polling)**: After a one-time Google sign-in, the companion opens a read-only Phoenix Channels WebSocket to `user:<uid>` (to learn immediately when you join, switch, or leave a table) and `table:<table_id>` (for server-authoritative timer state and live participant counts).
 * **Direct Taskbar Docking (`Shell_TrayWnd`)**: The companion uses Win32 `SetParent` and `SetWindowPos` inside explorer's tray window, automatically reflowing as notification icons or the chevron expand and collapse.
 
 ---

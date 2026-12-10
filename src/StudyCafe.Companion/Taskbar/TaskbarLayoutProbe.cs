@@ -51,13 +51,11 @@ internal sealed class TaskbarLayoutProbe
             Invalidate();
         }
 
-        // Prefer the native TrayNotifyWnd container rect when available on Shell_TrayWnd:
-        // Windows 11 keeps TrayNotifyWnd synchronized with the exact system tray layout bounds
-        // (e.g. resizing immediately when the Microphone or another tray icon appears/disappears),
-        // without suffering from the transient ~15px UIA BoundingRectangle expansion that occurs
-        // when the "Show Hidden Icons" chevron rotates 180 degrees on open/close.
-        bool hasNativeTrayRect = NativeTaskbar.TryGetTrayNotifyRect(taskbarHandle, out var trayNotifyRect);
-        if (hasNativeTrayRect)
+        // Include the native TrayNotifyWnd rect when available, and also collect UIA
+        // SystemTrayIcon rects. On some Windows 11 builds TrayNotifyWnd does not span
+        // the XAML system tray islands (or sits collapsed at the far right edge), so
+        // relying on it alone causes the widget to overlap the clock.
+        if (NativeTaskbar.TryGetTrayNotifyRect(taskbarHandle, out var trayNotifyRect))
         {
             obstacles.Add(trayNotifyRect);
         }
@@ -70,27 +68,24 @@ internal sealed class TaskbarLayoutProbe
                 return new TaskbarLayout(null, obstacles);
             }
 
-            if (!hasNativeTrayRect)
+            var trayRects = new List<Rect>();
+            foreach (var icon in GetTrayIcons(taskbarHandle, taskbar, refreshElements))
             {
-                var trayRects = new List<Rect>();
-                foreach (var icon in GetTrayIcons(taskbarHandle, taskbar, refreshElements))
+                try
                 {
-                    try
+                    var iconRect = icon.Current.BoundingRectangle;
+                    if (iconRect.Width > 0 && iconRect.Height > 0)
                     {
-                        var iconRect = icon.Current.BoundingRectangle;
-                        if (iconRect.Width > 0 && iconRect.Height > 0)
-                        {
-                            trayRects.Add(iconRect);
-                        }
-                    }
-                    catch
-                    {
-                        // Individual tray icon went stale during reflow; skip it.
+                        trayRects.Add(iconRect);
                     }
                 }
-
-                obstacles.AddRange(NormalizeTrayIconRects(trayRects));
+                catch
+                {
+                    // Individual tray icon went stale during reflow; skip it.
+                }
             }
+
+            obstacles.AddRange(NormalizeTrayIconRects(trayRects));
 
             var frame = GetFrame(taskbarHandle, taskbar);
             if (frame != null)
@@ -114,12 +109,11 @@ internal sealed class TaskbarLayoutProbe
 
                         var automationId = child.Current.AutomationId;
                         if (automationId == WidgetsButtonAutomationId ||
-                            (!hasNativeTrayRect && automationId == SystemTrayIconAutomationId))
+                            automationId == SystemTrayIconAutomationId)
                         {
                             obstacles.Add(rect);
                         }
-                        else if (automationId != SystemTrayIconAutomationId &&
-                                 (isVertical ? rect.Height : rect.Width) <= maxIconDimension)
+                        else if ((isVertical ? rect.Height : rect.Width) <= maxIconDimension)
                         {
                             iconCluster = iconCluster.HasValue ? Rect.Union(iconCluster.Value, rect) : rect;
                         }
