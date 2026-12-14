@@ -49,7 +49,37 @@ public sealed class GlobalInputHook : IDisposable
         public UIntPtr dwExtraInfo;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LASTINPUTINFO
+    {
+        public uint cbSize;
+        public uint dwTime;
+    }
+
     private delegate nint HookProcedure(int nCode, nint wParam, nint lParam);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetLastInputInfo(ref LASTINPUTINFO plii);
+
+    /// <summary>
+    /// Queries Windows' OS-level last input timestamp across the current interactive session.
+    /// Works even when low-level hooks are silently dropped by Windows or blocked by UIPI
+    /// (e.g., when an elevated Administrator window has focus).
+    /// </summary>
+    public static bool TryGetSystemIdleMilliseconds(out long idleMs)
+    {
+        var info = new LASTINPUTINFO { cbSize = (uint)Marshal.SizeOf<LASTINPUTINFO>() };
+        if (!GetLastInputInfo(ref info))
+        {
+            idleMs = 0;
+            return false;
+        }
+
+        uint elapsed = unchecked((uint)Environment.TickCount - info.dwTime);
+        idleMs = elapsed;
+        return true;
+    }
 
     [DllImport("user32.dll", CharSet = CharSet.Auto, SetLastError = true)]
     private static extern HookProcedureHandle SetWindowsHookEx(
@@ -141,6 +171,16 @@ public sealed class GlobalInputHook : IDisposable
             {
                 App.Log($"GlobalInputHook.Start exception: {ex.Message}");
             }
+        }
+    }
+
+    public void Restart()
+    {
+        lock (_lock)
+        {
+            if (_disposed) return;
+            Stop();
+            Start();
         }
     }
 

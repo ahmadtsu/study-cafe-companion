@@ -1,20 +1,29 @@
 using System.Windows.Threading;
 using Microsoft.Win32;
+using StudyCafe.Companion.Input;
 
 namespace StudyCafe.Companion.Core;
 
 /// <summary>
 /// Tracks active user laptop usage when not in a Pomodoro focus session or scheduled break.
-/// Triggers Windows toast reminders after 5 minutes of active usage, repeating every 2 minutes thereafter.
+/// Triggers reminders after 5 minutes of active usage, repeating every 2 minutes thereafter.
 /// Pauses accumulation when the user is idle (>60s without input) or the Windows session is locked.
+/// Combines low-level input hooks with Win32 GetLastInputInfo fallback so silent hook eviction
+/// or elevated windows never break activity detection.
 /// </summary>
 public sealed class FocusReminderEngine : IDisposable
 {
+    private const long HookSilenceThresholdMs = 15_000;
+    private const long HookRecoveryCooldownMs = 60_000;
+
     private AppSettings _settings;
     private readonly DispatcherTimer? _timer;
+    private readonly Func<long?>? _getSystemIdleMs;
     private readonly object _lock = new();
 
     private long _lastInputAtMs;
+    private long _lastHookInputAtMs;
+    private long _lastHookRecoveryAttemptMs;
     private int _activeSecondsSinceStageStart;
     private int _totalActiveUnfocusedSeconds;
     private bool _initialReminderSent;
@@ -28,6 +37,12 @@ public sealed class FocusReminderEngine : IDisposable
     /// The integer parameter is the total active unfocused minutes accumulated.
     /// </summary>
     public event Action<int>? ReminderTriggered;
+
+    /// <summary>
+    /// Raised when OS-level input (GetLastInputInfo) indicates active usage while low-level
+    /// hooks have gone silent, or after sleep/unlock so hooks can be cleanly reinstalled.
+    /// </summary>
+    public event Action? HookRecoveryRequested;
 
     public int ActiveSecondsSinceStageStart
     {
@@ -49,9 +64,13 @@ public sealed class FocusReminderEngine : IDisposable
         get { lock (_lock) return _isSessionLocked; }
     }
 
-    public FocusReminderEngine(AppSettings? settings = null, bool startTimer = true)
+    public FocusReminderEngine(
+        AppSettings? settings = null,
+        bool startTimer = true,
+        Func<long?>? getSystemIdleMs = null)
     {
         _settings = settings ?? AppSettings.Current;
+        _getSystemIdleMs = getSystemIdleMs ?? (startTimer ? QuerySystemIdleMs : null);
 
         SystemEvents.SessionSwitch += OnSessionSwitch;
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
@@ -64,13 +83,30 @@ public sealed class FocusReminderEngine : IDisposable
         }
     }
 
+    private static long? QuerySystemIdleMs() =>
+        GlobalInputHook.TryGetSystemIdleMilliseconds(out long idleMs) ? idleMs : null;
+
     /// <summary>
     /// Records that low-level mouse or keyboard activity was detected.
     /// </summary>
-    public void RecordInput(long? customTimestampMs = null)
+    public void RecordInput(long? customTimestampMs = null, bool fromLiveHook = false)
     {
         long now = customTimestampMs ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         Interlocked.Exchange(ref _lastInputAtMs, now);
+        if (fromLiveHook)
+        {
+            Interlocked.Exchange(ref _lastHookInputAtMs, now);
+            lock (_lock)
+            {
+                if (_isSessionLocked)
+                {
+                    // Low-level hooks only fire on the unlocked interactive desktop, so live hook
+                    // activity proves a missed SessionUnlock / PowerModes.Resume event.
+                    _isSessionLocked = false;
+                    App.Log("[FocusReminder] Live input received while session flagged locked; clearing stale lock state.");
+                }
+            }
+        }
     }
 
     /// <summary>
@@ -84,7 +120,7 @@ public sealed class FocusReminderEngine : IDisposable
             _currentPhase = phase;
             _isPaused = isPaused;
 
-            bool isFocusActive = phase == "work" && !isPaused;
+            bool isFocusActive = (phase == "work" || phase == "work_overtime") && !isPaused;
             bool isBreakActive = phase == "break" && !isPaused;
 
             if (isFocusActive || isBreakActive)
@@ -129,6 +165,7 @@ public sealed class FocusReminderEngine : IDisposable
     {
         int totalMinutesToNotify = 0;
         bool shouldNotify = false;
+        bool shouldRecoverHooks = false;
 
         lock (_lock)
         {
@@ -142,7 +179,7 @@ public sealed class FocusReminderEngine : IDisposable
                 return;
             }
 
-            bool isFocusActive = _currentPhase == "work" && !_isPaused;
+            bool isFocusActive = (_currentPhase == "work" || _currentPhase == "work_overtime") && !_isPaused;
             bool isBreakActive = _currentPhase == "break" && !_isPaused;
 
             if (isFocusActive || isBreakActive)
@@ -153,16 +190,39 @@ public sealed class FocusReminderEngine : IDisposable
                 return;
             }
 
+            long now = customNowMs ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            int idleThreshold = Math.Max(5, _settings.FocusReminderIdleThresholdSeconds);
+
+            // Fallback to Win32 GetLastInputInfo so silent Windows hook eviction or UIPI
+            // (elevated windows) never breaks active usage detection.
+            long? sysIdleMs = _getSystemIdleMs?.Invoke();
+            if (sysIdleMs.HasValue && sysIdleMs.Value >= 0 && sysIdleMs.Value <= idleThreshold * 1000L)
+            {
+                long sysLastInputMs = now - sysIdleMs.Value;
+                long currentLastInput = Interlocked.Read(ref _lastInputAtMs);
+                if (sysLastInputMs > currentLastInput)
+                {
+                    Interlocked.Exchange(ref _lastInputAtMs, sysLastInputMs);
+                }
+
+                long lastHookAt = Interlocked.Read(ref _lastHookInputAtMs);
+                if (sysIdleMs.Value <= 3000 &&
+                    (lastHookAt <= 0 || now - lastHookAt >= HookSilenceThresholdMs) &&
+                    now - _lastHookRecoveryAttemptMs >= HookRecoveryCooldownMs)
+                {
+                    _lastHookRecoveryAttemptMs = now;
+                    shouldRecoverHooks = true;
+                }
+            }
+
             // Do not accumulate until the user has performed at least one input action
-            if (_lastInputAtMs <= 0)
+            long lastInputAt = Interlocked.Read(ref _lastInputAtMs);
+            if (lastInputAt <= 0)
             {
                 return;
             }
 
-            long now = customNowMs ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            long idleSec = (now - _lastInputAtMs) / 1000;
-
-            int idleThreshold = Math.Max(5, _settings.FocusReminderIdleThresholdSeconds);
+            long idleSec = (now - lastInputAt) / 1000;
             if (idleSec > idleThreshold)
             {
                 // User is idle / AFK: pause counter
@@ -197,10 +257,24 @@ public sealed class FocusReminderEngine : IDisposable
             }
         }
 
+        if (shouldRecoverHooks)
+        {
+            try
+            {
+                App.Log("[FocusReminder] OS input active while low-level hooks silent; requesting hook recovery.");
+                HookRecoveryRequested?.Invoke();
+            }
+            catch (Exception ex)
+            {
+                App.Log($"FocusReminderEngine: HookRecoveryRequested handler exception: {ex.Message}");
+            }
+        }
+
         if (shouldNotify)
         {
             try
             {
+                App.Log($"[FocusReminder] Triggered after {totalMinutesToNotify}m of active unfocused usage.");
                 ReminderTriggered?.Invoke(totalMinutesToNotify);
             }
             catch (Exception ex)
@@ -217,7 +291,7 @@ public sealed class FocusReminderEngine : IDisposable
             _activeSecondsSinceStageStart = 0;
             _totalActiveUnfocusedSeconds = 0;
             _initialReminderSent = false;
-            _lastInputAtMs = 0;
+            Interlocked.Exchange(ref _lastInputAtMs, 0);
         }
     }
 
@@ -225,11 +299,14 @@ public sealed class FocusReminderEngine : IDisposable
     {
         if (e.Reason == SessionSwitchReason.SessionLock)
         {
+            App.Log("[FocusReminder] Session locked; pausing active usage counter.");
             SetSessionLocked(true);
         }
         else if (e.Reason is SessionSwitchReason.SessionUnlock or SessionSwitchReason.ConsoleConnect)
         {
+            App.Log($"[FocusReminder] Session unlocked ({e.Reason}); resuming counter and refreshing hooks.");
             SetSessionLocked(false);
+            try { HookRecoveryRequested?.Invoke(); } catch { }
         }
     }
 
@@ -237,11 +314,14 @@ public sealed class FocusReminderEngine : IDisposable
     {
         if (e.Mode == PowerModes.Suspend)
         {
+            App.Log("[FocusReminder] System suspending; pausing active usage counter.");
             SetSessionLocked(true);
         }
         else if (e.Mode == PowerModes.Resume)
         {
+            App.Log("[FocusReminder] System resumed; resuming counter and refreshing hooks.");
             SetSessionLocked(false);
+            try { HookRecoveryRequested?.Invoke(); } catch { }
         }
     }
 

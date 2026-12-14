@@ -1,7 +1,10 @@
 using System.Diagnostics;
 using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
+using Microsoft.Win32;
 using StudyCafe.Companion.Core;
+using StudyCafe.Companion.UI;
 using DrawingColor = System.Drawing.Color;
 using DrawingIcon = System.Drawing.Icon;
 using DrawingBitmap = System.Drawing.Bitmap;
@@ -244,16 +247,85 @@ public sealed class TrayIconManager : IDisposable
         }
     }
 
+    private const int QunsAcceptsNotifications = 5;
+    private const ulong WnfShelQuietHoursActiveProfileChanged = 0x0D83063EA3BF1C75UL;
+
+    [DllImport("shell32.dll")]
+    private static extern int SHQueryUserNotificationState(out int pquns);
+
+    [DllImport("ntdll.dll")]
+    private static extern int NtQueryWnfStateData(
+        ref ulong stateName,
+        nint typeId,
+        nint explicitScope,
+        out uint changeStamp,
+        byte[] buffer,
+        ref uint bufferSize);
+
+    internal static bool IsWindowsSuppressingBalloonTips(out string reason)
+    {
+        try
+        {
+            using var pushKey = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\PushNotifications");
+            if (pushKey?.GetValue("ToastEnabled") is int toastEnabled && toastEnabled == 0)
+            {
+                reason = "ToastEnabled=0";
+                return true;
+            }
+        }
+        catch { }
+
+        try
+        {
+            ulong stateName = WnfShelQuietHoursActiveProfileChanged;
+            byte[] buf = new byte[16];
+            uint size = (uint)buf.Length;
+            int status = NtQueryWnfStateData(ref stateName, nint.Zero, nint.Zero, out _, buf, ref size);
+            if (status == 0 && size >= 4)
+            {
+                int profile = BitConverter.ToInt32(buf, 0);
+                if (profile != 0)
+                {
+                    reason = $"DoNotDisturb(profile={profile})";
+                    return true;
+                }
+            }
+        }
+        catch { }
+
+        try
+        {
+            if (SHQueryUserNotificationState(out int quns) == 0 && quns != QunsAcceptsNotifications)
+            {
+                reason = $"QUNS={quns}";
+                return true;
+            }
+        }
+        catch { }
+
+        reason = "ok";
+        return false;
+    }
+
     public void ShowFocusReminderNotification(int activeMinutes)
     {
         try
         {
             string title = "Back to Focus • Study Cafe";
-            string message = activeMinutes <= 5
-                ? "You've been active for 5 minutes without a focus timer. Click here to open Study Cafe and start focusing!"
-                : $"You've been active for {activeMinutes} minutes without a focus timer. Click here to open Study Cafe and start your timer!";
+            string minuteLabel = activeMinutes == 1 ? "1 minute" : $"{activeMinutes} minutes";
+            string message = $"You've been active for {minuteLabel} without a focus timer. Click here to open Study Cafe and start focusing!";
 
-            _notifyIcon.ShowBalloonTip(7000, title, message, ToolTipIcon.Warning);
+            bool suppressed = IsWindowsSuppressingBalloonTips(out string reason);
+            App.Log($"[FocusReminder] Displaying reminder ({minuteLabel}): windowsSuppressed={suppressed} ({reason})");
+
+            if (suppressed)
+            {
+                FocusReminderToast.ShowReminder(title, message, OpenInBrowser);
+            }
+            else
+            {
+                _notifyIcon.ShowBalloonTip(7000, title, message, ToolTipIcon.Warning);
+            }
         }
         catch (Exception ex)
         {

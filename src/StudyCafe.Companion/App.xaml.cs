@@ -147,11 +147,18 @@ public partial class App : Application
                     _trayManager?.ShowFocusReminderNotification(mins);
                 });
             };
+            _focusReminderEngine.HookRecoveryRequested += () =>
+            {
+                Dispatcher.BeginInvoke(() =>
+                {
+                    _inputHook?.Restart();
+                });
+            };
 
             _inputHook = new GlobalInputHook();
             _inputHook.InputActivityDetected += () =>
             {
-                _focusReminderEngine.RecordInput();
+                _focusReminderEngine.RecordInput(fromLiveHook: true);
             };
             _inputHook.Start();
             Log("GlobalInputHook and FocusReminderEngine initialized");
@@ -170,6 +177,10 @@ public partial class App : Application
                 _focusReminderEngine?.UpdateTimerState(phase, isPaused);
                 Dispatcher.Invoke(() =>
                 {
+                    if ((phase == "work" || phase == "work_overtime" || phase == "break") && !isPaused)
+                    {
+                        FocusReminderToast.DismissActive();
+                    }
                     _taskbarWindow.UpdateTimerState(formattedTime, phase, participants, isPaused);
                     _trayManager.UpdateStatus(formattedTime, phase, participants, isPaused);
                 });
@@ -287,6 +298,7 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        FocusReminderToast.DismissActive();
         _inputHook?.Dispose();
         _focusReminderEngine?.Dispose();
         _supabaseService?.Dispose();

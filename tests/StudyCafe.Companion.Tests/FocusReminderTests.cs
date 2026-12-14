@@ -472,4 +472,95 @@ public class FocusReminderTests
         Assert.Single(triggeredNotifications);
         Assert.Equal(1, triggeredNotifications[0]);
     }
+
+    [Fact]
+    public void FocusReminderEngine_UsesSystemIdleFallback_AndRequestsHookRecovery_WhenHooksSilent()
+    {
+        var settings = new AppSettings
+        {
+            FocusReminderEnabled = true,
+            FocusReminderInitialMinutes = 1,
+            FocusReminderRepeatMinutes = 1,
+            FocusReminderIdleThresholdSeconds = 60
+        };
+
+        // Simulate OS GetLastInputInfo reporting fresh user input (500ms ago) while low-level hooks never fire
+        var engine = new FocusReminderEngine(settings, startTimer: false, getSystemIdleMs: () => 500);
+        var triggeredNotifications = new List<int>();
+        int recoveryCount = 0;
+        engine.ReminderTriggered += mins => triggeredNotifications.Add(mins);
+        engine.HookRecoveryRequested += () => recoveryCount++;
+
+        long time = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        for (int i = 0; i < 60; i++)
+        {
+            time += 1000;
+            engine.Tick(time);
+        }
+
+        Assert.Single(triggeredNotifications);
+        Assert.Equal(1, triggeredNotifications[0]);
+        Assert.Equal(1, recoveryCount);
+    }
+
+    [Fact]
+    public void FocusReminderEngine_ClearsStaleSessionLock_WhenLiveHookInputArrives()
+    {
+        var settings = new AppSettings
+        {
+            FocusReminderEnabled = true,
+            FocusReminderInitialMinutes = 1,
+            FocusReminderRepeatMinutes = 1,
+            FocusReminderIdleThresholdSeconds = 60
+        };
+
+        var engine = new FocusReminderEngine(settings, startTimer: false);
+        var triggeredNotifications = new List<int>();
+        engine.ReminderTriggered += mins => triggeredNotifications.Add(mins);
+
+        // Session locked and unlock event missed
+        engine.SetSessionLocked(true);
+        Assert.True(engine.IsSessionLocked);
+
+        long time = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        for (int i = 0; i < 60; i++)
+        {
+            time += 1000;
+            engine.RecordInput(time, fromLiveHook: true);
+            engine.Tick(time);
+        }
+
+        Assert.False(engine.IsSessionLocked);
+        Assert.Single(triggeredNotifications);
+        Assert.Equal(1, triggeredNotifications[0]);
+    }
+
+    [Fact]
+    public void FocusReminderEngine_DoesNotAccumulate_DuringWorkOvertime()
+    {
+        var settings = new AppSettings
+        {
+            FocusReminderEnabled = true,
+            FocusReminderInitialMinutes = 1,
+            FocusReminderRepeatMinutes = 1,
+            FocusReminderIdleThresholdSeconds = 60
+        };
+
+        var engine = new FocusReminderEngine(settings, startTimer: false);
+        var triggeredNotifications = new List<int>();
+        engine.ReminderTriggered += mins => triggeredNotifications.Add(mins);
+
+        engine.UpdateTimerState("work_overtime", isPaused: false);
+
+        long time = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        for (int i = 0; i < 120; i++)
+        {
+            time += 1000;
+            engine.RecordInput(time);
+            engine.Tick(time);
+        }
+
+        Assert.Empty(triggeredNotifications);
+        Assert.Equal(0, engine.ActiveSecondsSinceStageStart);
+    }
 }
