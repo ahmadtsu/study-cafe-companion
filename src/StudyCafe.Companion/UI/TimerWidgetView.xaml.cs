@@ -15,6 +15,7 @@ public partial class TimerWidgetView : UserControl
     private bool _isPaused = false;
     private bool _isSignedIn = false;
     private bool _isSigningIn = false;
+    private int? _preCommitRemainingSeconds;
 
     public event Action? SignInRequested;
     public event Action? ReopenSignInRequested;
@@ -22,6 +23,8 @@ public partial class TimerWidgetView : UserControl
     public event Action? CancelSignInRequested;
     public event Action? SignOutRequested;
     public event Action<bool>? FocusReminderToggled;
+    public event Action? PreCommitRequested;
+    public event Action? CancelPreCommitRequested;
 
     public TimerWidgetView()
     {
@@ -31,6 +34,7 @@ public partial class TimerWidgetView : UserControl
         {
             UpdateAutostartMenuState();
             UpdateFocusReminderMenuState();
+            UpdatePreCommitMenuLabel();
         };
     }
 
@@ -93,6 +97,66 @@ public partial class TimerWidgetView : UserControl
 
         Dispatcher.Invoke(() =>
         {
+            if (_preCommitRemainingSeconds is > 0)
+            {
+                return;
+            }
+
+            RenderTimerState(formattedTime, phase, participants, isPaused);
+        });
+    }
+
+    public void UpdatePreCommitCountdown(int? remainingSeconds)
+    {
+        _preCommitRemainingSeconds = remainingSeconds is > 0 ? remainingSeconds : null;
+
+        Dispatcher.Invoke(() =>
+        {
+            UpdatePreCommitMenuLabel();
+
+            if (_preCommitRemainingSeconds is { } rem and > 0)
+            {
+                string formatted = FormatCountdown(rem);
+                TimeText.Text = formatted;
+                Logo.StrokeBrush = (Brush)FindResource("PhasePreCommitBrush");
+                WidgetToolTip.Content = $"Study Cafe • Finishing up ({formatted}) • Opens automatically when done";
+                MenuStatus.Header = $"Study Cafe • Finishing up ({formatted})";
+            }
+            else
+            {
+                RenderTimerState(_currentTime, _currentPhase, _participantCount, _isPaused);
+            }
+        });
+    }
+
+    public void RefreshSettings()
+    {
+        Dispatcher.Invoke(UpdatePreCommitMenuLabel);
+    }
+
+    private void UpdatePreCommitMenuLabel()
+    {
+        if (_preCommitRemainingSeconds is > 0)
+        {
+            MenuPreCommit.Header = "Cancel Auto-open Timer";
+        }
+        else
+        {
+            int mins = Math.Max(1, AppSettings.Current.FocusReminderPreCommitMinutes);
+            MenuPreCommit.Header = $"Open Study Cafe in {mins} min";
+        }
+    }
+
+    private static string FormatCountdown(int totalSeconds)
+    {
+        int safe = Math.Max(0, totalSeconds);
+        int mins = safe / 60;
+        int secs = safe % 60;
+        return $"{mins:D2}:{secs:D2}";
+    }
+
+    private void RenderTimerState(string formattedTime, string phase, int participants, bool isPaused)
+    {
             TimeText.Text = formattedTime;
 
             Brush phaseBrush;
@@ -163,7 +227,6 @@ public partial class TimerWidgetView : UserControl
             MenuStatus.Header = phase is "signed_out" or "signing_in"
                 ? $"Study Cafe • {phaseLabel}"
                 : $"Study Cafe • {phaseLabel} ({formattedTime})";
-        });
     }
 
     private void OnPillMouseEnter(object sender, System.Windows.Input.MouseEventArgs e)
@@ -241,6 +304,18 @@ public partial class TimerWidgetView : UserControl
     private void OnOpenInBrowserClick(object sender, RoutedEventArgs e)
     {
         OpenStudyCafeInBrowser();
+    }
+
+    private void OnPreCommitClick(object sender, RoutedEventArgs e)
+    {
+        if (_preCommitRemainingSeconds is > 0)
+        {
+            CancelPreCommitRequested?.Invoke();
+        }
+        else
+        {
+            PreCommitRequested?.Invoke();
+        }
     }
 
     private static void OpenStudyCafeInBrowser()

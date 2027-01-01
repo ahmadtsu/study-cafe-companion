@@ -12,21 +12,23 @@
         SizeToContent="WidthAndHeight"
         Opacity="0">
     <Border x:Name="CardBorder"
-            Width="356"
+            Width="372"
             Margin="12"
             Padding="14,12,12,12"
             CornerRadius="8"
             Background="{DynamicResource ToolTipBackground}"
             BorderBrush="{DynamicResource ToolTipBorder}"
             BorderThickness="1"
-            Cursor="Hand"
-            MouseLeftButtonUp="OnCardClick"
             MouseEnter="OnCardMouseEnter"
             MouseLeave="OnCardMouseLeave">
         <Border.Effect>
-            <DropShadowEffect BlurRadius="18" ShadowDepth="4" Direction="270" Opacity="0.32" Color="Black" />
+            <DropShadowEffect BlurRadius="18" ShadowDepth="4" Direction="270" Opacity="0.34" Color="Black" />
         </Border.Effect>
         <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
@@ -34,15 +36,16 @@
             </Grid.ColumnDefinitions>
 
             <local:StudyCafeLogo x:Name="ToastLogo"
+                                 Grid.Row="0"
                                  Grid.Column="0"
                                  Width="20"
                                  Height="20"
                                  Margin="0,2,12,0"
                                  VerticalAlignment="Top" />
 
-            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+            <StackPanel Grid.Row="0" Grid.Column="1" VerticalAlignment="Center">
                 <TextBlock x:Name="TitleText"
-                           Text="Back to Focus • Study Cafe"
+                           Text="Study Cafe • Quick check-in"
                            FontFamily="{DynamicResource WidgetFontFamily}"
                            FontSize="13"
                            FontWeight="SemiBold"
@@ -53,17 +56,12 @@
                            FontFamily="{DynamicResource WidgetFontFamily}"
                            FontSize="12"
                            Foreground="{DynamicResource ToolTipForeground}"
-                           Opacity="0.86"
+                           Opacity="0.88"
                            TextWrapping="Wrap" />
-                <TextBlock Text="Click to open Study Cafe"
-                           Margin="0,6,0,0"
-                           FontFamily="{DynamicResource WidgetFontFamily}"
-                           FontSize="11"
-                           FontWeight="SemiBold"
-                           Foreground="{DynamicResource PhaseFocusBrush}" />
             </StackPanel>
 
             <Button x:Name="CloseButton"
+                    Grid.Row="0"
                     Grid.Column="2"
                     Content="✕"
                     Width="24"
@@ -92,6 +90,85 @@
                     </ControlTemplate>
                 </Button.Template>
             </Button>
+
+            <Grid Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="3" Margin="0,12,0,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="8" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <Button x:Name="PrimaryButton"
+                        Grid.Column="0"
+                        Content="Open Study Cafe"
+                        Height="30"
+                        Padding="10,0"
+                        FontFamily="{DynamicResource WidgetFontFamily}"
+                        FontSize="12"
+                        FontWeight="SemiBold"
+                        Foreground="White"
+                        Background="{DynamicResource PhaseFocusBrush}"
+                        BorderThickness="0"
+                        Cursor="Hand"
+                        Focusable="False"
+                        Click="OnPrimaryClick">
+                    <Button.Template>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="PrimaryBorder"
+                                    Background="{TemplateBinding Background}"
+                                    CornerRadius="5"
+                                    Padding="{TemplateBinding Padding}">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="PrimaryBorder" Property="Opacity" Value="0.9" />
+                                </Trigger>
+                                <Trigger Property="IsPressed" Value="True">
+                                    <Setter TargetName="PrimaryBorder" Property="Opacity" Value="0.8" />
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Button.Template>
+                </Button>
+
+                <Button x:Name="PreCommitButton"
+                        Grid.Column="2"
+                        Content="Open in 10 min"
+                        Height="30"
+                        Padding="10,0"
+                        FontFamily="{DynamicResource WidgetFontFamily}"
+                        FontSize="12"
+                        FontWeight="Normal"
+                        Foreground="{DynamicResource ToolTipForeground}"
+                        Background="{DynamicResource WidgetBackgroundHover}"
+                        BorderBrush="{DynamicResource ToolTipBorder}"
+                        BorderThickness="1"
+                        Cursor="Hand"
+                        Focusable="False"
+                        Click="OnPreCommitClick">
+                    <Button.Template>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="SecondaryBorder"
+                                    Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                    CornerRadius="5"
+                                    Padding="{TemplateBinding Padding}">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="SecondaryBorder" Property="Opacity" Value="0.88" />
+                                </Trigger>
+                                <Trigger Property="IsPressed" Value="True">
+                                    <Setter TargetName="SecondaryBorder" Property="Opacity" Value="0.75" />
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Button.Template>
+                </Button>
+            </Grid>
         </Grid>
     </Border>
 </Window>

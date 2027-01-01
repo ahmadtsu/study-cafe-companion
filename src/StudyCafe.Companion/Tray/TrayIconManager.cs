@@ -25,7 +25,14 @@ public sealed class TrayIconManager : IDisposable
     private readonly ToolStripMenuItem _signOutItem;
     private readonly ToolStripMenuItem _autostartItem;
     private readonly ToolStripMenuItem _focusReminderItem;
+    private readonly ToolStripMenuItem _preCommitItem;
+    private readonly WindowsToastService _toastService = new();
     private bool _isSigningIn;
+    private int? _preCommitRemainingSeconds;
+    private string _lastFormattedTime = "Sign in";
+    private string _lastPhase = "signed_out";
+    private int _lastParticipants;
+    private bool _lastIsPaused;
     private bool _disposed;
 
     public event Action? SignInRequested;
@@ -34,6 +41,8 @@ public sealed class TrayIconManager : IDisposable
     public event Action? CancelSignInRequested;
     public event Action? SignOutRequested;
     public event Action<bool>? FocusReminderToggled;
+    public event Action? PreCommitRequested;
+    public event Action? CancelPreCommitRequested;
 
     public TrayIconManager()
     {
@@ -69,6 +78,20 @@ public sealed class TrayIconManager : IDisposable
 
         var openItem = new ToolStripMenuItem("Open Study Cafe in Browser", null, (_, _) => OpenInBrowser());
         _contextMenu.Items.Add(openItem);
+
+        int preCommitMins = Math.Max(1, AppSettings.Current.FocusReminderPreCommitMinutes);
+        _preCommitItem = new ToolStripMenuItem($"Open Study Cafe in {preCommitMins} min", null, (_, _) =>
+        {
+            if (_preCommitRemainingSeconds is > 0)
+            {
+                CancelPreCommitRequested?.Invoke();
+            }
+            else
+            {
+                PreCommitRequested?.Invoke();
+            }
+        });
+        _contextMenu.Items.Add(_preCommitItem);
 
         _autostartItem = new ToolStripMenuItem("Start with Windows", null, (_, _) => ToggleAutostart())
         {
@@ -143,6 +166,70 @@ public sealed class TrayIconManager : IDisposable
     }
 
     public void UpdateStatus(string formattedTime, string phase, int participants, bool isPaused)
+    {
+        _lastFormattedTime = formattedTime;
+        _lastPhase = phase;
+        _lastParticipants = participants;
+        _lastIsPaused = isPaused;
+
+        if (_preCommitRemainingSeconds is > 0)
+        {
+            return;
+        }
+
+        RenderStatus(formattedTime, phase, participants, isPaused);
+    }
+
+    public void UpdatePreCommitCountdown(int? remainingSeconds)
+    {
+        _preCommitRemainingSeconds = remainingSeconds is > 0 ? remainingSeconds : null;
+        UpdatePreCommitMenuLabel();
+
+        try
+        {
+            if (_preCommitRemainingSeconds is { } rem and > 0)
+            {
+                string formatted = $"{rem / 60:D2}:{rem % 60:D2}";
+                _statusItem.Text = $"Study Cafe • Finishing up ({formatted})";
+                _notifyIcon.Text = $"Study Cafe: Finishing up ({formatted})";
+
+                var amberColor = DrawingColor.FromArgb(255, 232, 168, 56);
+                if (_currentIconColor != amberColor)
+                {
+                    _currentIconColor = amberColor;
+                    _notifyIcon.Icon = GetOrCreateIcon(amberColor);
+                }
+            }
+            else
+            {
+                RenderStatus(_lastFormattedTime, _lastPhase, _lastParticipants, _lastIsPaused);
+            }
+        }
+        catch (Exception ex)
+        {
+            App.Log($"TrayIconManager.UpdatePreCommitCountdown error: {ex.Message}");
+        }
+    }
+
+    public void RefreshSettings()
+    {
+        UpdatePreCommitMenuLabel();
+    }
+
+    private void UpdatePreCommitMenuLabel()
+    {
+        if (_preCommitRemainingSeconds is > 0)
+        {
+            _preCommitItem.Text = "Cancel Auto-open Timer";
+        }
+        else
+        {
+            int mins = Math.Max(1, AppSettings.Current.FocusReminderPreCommitMinutes);
+            _preCommitItem.Text = $"Open Study Cafe in {mins} min";
+        }
+    }
+
+    private void RenderStatus(string formattedTime, string phase, int participants, bool isPaused)
     {
         try
         {
@@ -307,30 +394,61 @@ public sealed class TrayIconManager : IDisposable
         return false;
     }
 
-    public void ShowFocusReminderNotification(int activeMinutes)
+    public void ShowFocusReminderNotification(
+        FocusReminderPrompt prompt,
+        Action onStartWarmup,
+        Action onPreCommit)
     {
         try
         {
-            string title = "Back to Focus • Study Cafe";
-            string minuteLabel = activeMinutes == 1 ? "1 minute" : $"{activeMinutes} minutes";
-            string message = $"You've been active for {minuteLabel} without a focus timer. Click here to open Study Cafe and start focusing!";
-
             bool suppressed = IsWindowsSuppressingBalloonTips(out string reason);
-            App.Log($"[FocusReminder] Displaying reminder ({minuteLabel}): windowsSuppressed={suppressed} ({reason})");
+            App.Log($"[FocusReminder] Displaying check-in #{prompt.ReminderNumber} ({prompt.ActiveMinutes}m): windowsSuppressed={suppressed} ({reason})");
 
             if (suppressed)
             {
-                FocusReminderToast.ShowReminder(title, message, OpenInBrowser);
+                FocusReminderToast.ShowReminder(prompt, onStartWarmup, onPreCommit);
+                return;
             }
-            else
+
+            void ShowFallbackOnUiThread()
             {
-                _notifyIcon.ShowBalloonTip(7000, title, message, ToolTipIcon.Warning);
+                var dispatcher = System.Windows.Application.Current?.Dispatcher;
+                if (dispatcher != null && !dispatcher.CheckAccess())
+                {
+                    dispatcher.BeginInvoke(() => FocusReminderToast.ShowReminder(prompt, onStartWarmup, onPreCommit));
+                }
+                else
+                {
+                    FocusReminderToast.ShowReminder(prompt, onStartWarmup, onPreCommit);
+                }
+            }
+
+            bool deliveredNatively = _toastService.TryShowReminder(
+                prompt,
+                onStartWarmup,
+                onPreCommit,
+                ShowFallbackOnUiThread);
+
+            if (!deliveredNatively)
+            {
+                FocusReminderToast.ShowReminder(prompt, onStartWarmup, onPreCommit);
             }
         }
         catch (Exception ex)
         {
             App.Log($"TrayIconManager.ShowFocusReminderNotification error: {ex.Message}");
+            try
+            {
+                FocusReminderToast.ShowReminder(prompt, onStartWarmup, onPreCommit);
+            }
+            catch { }
         }
+    }
+
+    public void DismissActiveReminders()
+    {
+        _toastService.DismissActive();
+        FocusReminderToast.DismissActive();
     }
 
     public void Dispose()

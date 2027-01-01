@@ -94,13 +94,34 @@ public partial class TaskbarWindow : Window
         SystemEvents.SessionSwitch += OnSessionSwitch;
 
         WidgetView.FocusReminderToggled += enabled => FocusReminderToggled?.Invoke(enabled);
+        WidgetView.PreCommitRequested += () => PreCommitRequested?.Invoke();
+        WidgetView.CancelPreCommitRequested += () => CancelPreCommitRequested?.Invoke();
     }
 
     public event Action<bool>? FocusReminderToggled;
+    public event Action? PreCommitRequested;
+    public event Action? CancelPreCommitRequested;
 
     public void SetFocusReminderChecked(bool isChecked)
     {
         WidgetView.SetFocusReminderChecked(isChecked);
+    }
+
+    public void UpdatePreCommitCountdown(int? remainingSeconds)
+    {
+        WidgetView.UpdatePreCommitCountdown(remainingSeconds);
+
+        double width = WidgetView.ComputeDesiredContentWidth();
+        if (Math.Abs(width - _lastReportedWidth) > 3)
+        {
+            _lastReportedWidth = width;
+            UpdatePosition(true);
+        }
+    }
+
+    public void RefreshSettings()
+    {
+        WidgetView.RefreshSettings();
     }
 
     public void Initialize()

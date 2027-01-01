@@ -2,7 +2,8 @@
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net9.0-windows</TargetFramework>
+    <TargetFramework>net9.0-windows10.0.19041.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
@@ -11,7 +12,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ApplicationIcon>..\..\assets\logo.ico</ApplicationIcon>
-    <Version>2.0.1</Version>
+    <Version>2.1.0</Version>
     <Product>Study Cafe Companion</Product>
     <Company>Study Cafe</Company>
     <Description>Native Windows 11 taskbar companion widget for Study Cafe</Description>
@@ -21,6 +22,7 @@
   <ItemGroup>
     <ApplicationDefinition Remove="App.xaml" />
     <Page Include="App.xaml" />
+    <EmbeddedResource Include="..\..\assets\logo.png" LogicalName="StudyCafe.Companion.logo.png" />
   </ItemGroup>
 
 </Project>

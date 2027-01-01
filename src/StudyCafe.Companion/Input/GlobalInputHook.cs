@@ -62,6 +62,25 @@ public sealed class GlobalInputHook : IDisposable
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetLastInputInfo(ref LASTINPUTINFO plii);
 
+    [DllImport("user32.dll")]
+    private static extern nint GetForegroundWindow();
+
+    /// <summary>
+    /// Returns the HWND of the currently active foreground window, used to detect
+    /// natural task-switching breakpoints before delivering focus check-ins.
+    /// </summary>
+    public static nint TryGetForegroundWindowHandle()
+    {
+        try
+        {
+            return GetForegroundWindow();
+        }
+        catch
+        {
+            return nint.Zero;
+        }
+    }
+
     /// <summary>
     /// Queries Windows' OS-level last input timestamp across the current interactive session.
     /// Works even when low-level hooks are silently dropped by Windows or blocked by UIPI

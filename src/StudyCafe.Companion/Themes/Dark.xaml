@@ -27,6 +27,7 @@
   <SolidColorBrush x:Key="PhaseBreakBrush" Color="#5EAA8D" />
   <SolidColorBrush x:Key="PhaseBreakEndedBrush" Color="#EF4444" />
   <SolidColorBrush x:Key="PhaseBreakOverBrush" Color="#EF4444" />
+  <SolidColorBrush x:Key="PhasePreCommitBrush" Color="#E8A838" />
   <SolidColorBrush x:Key="PhaseIdleBrush" Color="#8E8E93" />
 
   <!-- Context menu tokens adapted from EverythingToolbar Win11 Dark -->

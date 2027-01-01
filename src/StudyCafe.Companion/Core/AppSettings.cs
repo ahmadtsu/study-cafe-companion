@@ -26,7 +26,11 @@ public sealed class AppSettings
     // Focus Reminder Settings
     public bool FocusReminderEnabled { get; set; } = true;
     public int FocusReminderInitialMinutes { get; set; } = 5;
-    public int FocusReminderRepeatMinutes { get; set; } = 2;
+    public int FocusReminderRepeatMinutes { get; set; } = 12;
+    public int[] FocusReminderBackoffMinutes { get; set; } = [12, 20, 30];
+    public int FocusReminderPreCommitMinutes { get; set; } = 10;
+    public int FocusReminderBreakpointPauseSeconds { get; set; } = 6;
+    public int FocusReminderBreakpointMaxWaitSeconds { get; set; } = 90;
     public int FocusReminderIdleThresholdSeconds { get; set; } = 60;
 
     public static string AppDataDirectory => SettingsDir;
@@ -74,7 +78,32 @@ public sealed class AppSettings
 
         if (FocusReminderRepeatMinutes <= 0)
         {
-            FocusReminderRepeatMinutes = 2;
+            FocusReminderRepeatMinutes = 12;
+            changed = true;
+        }
+
+        if (FocusReminderBackoffMinutes == null || FocusReminderBackoffMinutes.Length == 0 ||
+            FocusReminderBackoffMinutes.Any(m => m <= 0))
+        {
+            FocusReminderBackoffMinutes = [12, 20, 30];
+            changed = true;
+        }
+
+        if (FocusReminderPreCommitMinutes <= 0)
+        {
+            FocusReminderPreCommitMinutes = 10;
+            changed = true;
+        }
+
+        if (FocusReminderBreakpointPauseSeconds < 0)
+        {
+            FocusReminderBreakpointPauseSeconds = 6;
+            changed = true;
+        }
+
+        if (FocusReminderBreakpointMaxWaitSeconds <= 0)
+        {
+            FocusReminderBreakpointMaxWaitSeconds = 90;
             changed = true;
         }
 

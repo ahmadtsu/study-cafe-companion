@@ -1,16 +1,17 @@
 using System.Runtime.InteropServices;
 using System.Windows;
-using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
+using StudyCafe.Companion.Core;
 
 namespace StudyCafe.Companion.UI;
 
 /// <summary>
-/// Non-focus-stealing Windows 11 Fluent floating reminder toast used when Windows
-/// Do Not Disturb / Focus Assist suppresses native NotifyIcon balloon notifications.
+/// Non-focus-stealing Windows 11 Fluent floating reminder toast with interactive
+/// action buttons, used automatically when Windows Do Not Disturb / fullscreen
+/// suppresses native Windows 11 notifications or when WinRT toast delivery fails.
 /// </summary>
 public partial class FocusReminderToast : Window
 {
@@ -22,7 +23,8 @@ public partial class FocusReminderToast : Window
     private static FocusReminderToast? _activeToast;
 
     private readonly DispatcherTimer _dismissTimer;
-    private Action? _onOpenBrowser;
+    private Action? _onStartWarmup;
+    private Action? _onPreCommit;
     private bool _isClosing;
 
     [DllImport("user32.dll", SetLastError = true)]
@@ -35,7 +37,8 @@ public partial class FocusReminderToast : Window
     {
         InitializeComponent();
 
-        _dismissTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(8) };
+        // Give plenty of time to read the reflective prompt and choose an action; pauses while hovered.
+        _dismissTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(25) };
         _dismissTimer.Tick += (_, _) =>
         {
             _dismissTimer.Stop();
@@ -54,19 +57,22 @@ public partial class FocusReminderToast : Window
         };
     }
 
-    public static void ShowReminder(string title, string message, Action onOpenBrowser)
+    public static void ShowReminder(
+        FocusReminderPrompt prompt,
+        Action onStartWarmup,
+        Action onPreCommit)
     {
         var toast = _activeToast;
         if (toast == null || toast._isClosing)
         {
             toast = new FocusReminderToast();
             _activeToast = toast;
-            toast.UpdateContent(title, message, onOpenBrowser);
+            toast.UpdateContent(prompt, onStartWarmup, onPreCommit);
             toast.Show();
         }
         else
         {
-            toast.UpdateContent(title, message, onOpenBrowser);
+            toast.UpdateContent(prompt, onStartWarmup, onPreCommit);
             toast.PositionBottomRight();
             toast._dismissTimer.Stop();
             toast._dismissTimer.Start();
@@ -82,13 +88,19 @@ public partial class FocusReminderToast : Window
         }
     }
 
-    private void UpdateContent(string title, string message, Action onOpenBrowser)
+    private void UpdateContent(
+        FocusReminderPrompt prompt,
+        Action onStartWarmup,
+        Action onPreCommit)
     {
-        TitleText.Text = title;
-        MessageText.Text = message;
-        _onOpenBrowser = onOpenBrowser;
-        ToastLogo.StrokeBrush = TryFindResource("PhaseBreakEndedBrush") as Brush
-            ?? new SolidColorBrush(Color.FromRgb(0xEF, 0x44, 0x44));
+        TitleText.Text = prompt.Title;
+        MessageText.Text = prompt.Message;
+        PrimaryButton.Content = prompt.PrimaryButtonText;
+        PreCommitButton.Content = prompt.PreCommitButtonText;
+        _onStartWarmup = onStartWarmup;
+        _onPreCommit = onPreCommit;
+        ToastLogo.StrokeBrush = TryFindResource("PhaseFocusBrush") as Brush
+            ?? new SolidColorBrush(Color.FromRgb(0xE0, 0x6D, 0x53));
     }
 
     private void OnSourceInitialized(object? sender, EventArgs e)
@@ -119,14 +131,17 @@ public partial class FocusReminderToast : Window
         Top = workArea.Bottom - ActualHeight - MarginDip;
     }
 
-    private void OnCardClick(object sender, MouseButtonEventArgs e)
+    private void OnPrimaryClick(object sender, RoutedEventArgs e)
     {
-        if (e.OriginalSource is DependencyObject dep && IsDescendantOf(dep, CloseButton))
-        {
-            return;
-        }
+        e.Handled = true;
+        try { _onStartWarmup?.Invoke(); } catch { }
+        FadeOutAndClose();
+    }
 
-        try { _onOpenBrowser?.Invoke(); } catch { }
+    private void OnPreCommitClick(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        try { _onPreCommit?.Invoke(); } catch { }
         FadeOutAndClose();
     }
 
@@ -161,15 +176,5 @@ public partial class FocusReminderToast : Window
             try { Close(); } catch { }
         };
         BeginAnimation(OpacityProperty, fadeOut);
-    }
-
-    private static bool IsDescendantOf(DependencyObject? node, DependencyObject ancestor)
-    {
-        while (node != null)
-        {
-            if (ReferenceEquals(node, ancestor)) return true;
-            node = VisualTreeHelper.GetParent(node);
-        }
-        return false;
     }
 }

@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using StudyCafe.Companion.Taskbar;
+using StudyCafe.Companion.Tray;
 
 namespace StudyCafe.Companion;
 
@@ -13,6 +14,7 @@ public static class Program
     [STAThread]
     public static void Main(string[] args)
     {
+        WindowsToastService.InitializeProcessIdentity();
         bool switched = NativeTaskbar.EnsureInteractiveDesktop();
         try
         {

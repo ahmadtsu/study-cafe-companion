@@ -151,6 +151,7 @@
                 <MenuItem x:Name="MenuCancelSignIn" Header="Cancel Sign-in" Click="OnCancelSignInClick" Visibility="Collapsed" />
                 <MenuItem x:Name="MenuSignOut" Header="Sign out" Click="OnSignOutClick" Visibility="Collapsed" />
                 <MenuItem Header="Open Study Cafe in Browser" Click="OnOpenInBrowserClick" />
+                <MenuItem x:Name="MenuPreCommit" Header="Open Study Cafe in 10 min" Click="OnPreCommitClick" />
                 <MenuItem x:Name="MenuAutostart" Header="Start with Windows" IsCheckable="True" Click="OnAutostartClick" />
                 <MenuItem x:Name="MenuFocusReminder" Header="Focus Reminders" IsCheckable="True" Click="OnFocusReminderClick" />
                 <MenuItem Header="Edit Settings (settings.json)" Click="OnOpenSettingsClick" />

@@ -22,6 +22,8 @@ public partial class App : Application
     private SupabaseRealtimeService? _supabaseService;
     private FocusReminderEngine? _focusReminderEngine;
     private GlobalInputHook? _inputHook;
+    private string _latestPhase = "signed_out";
+    private int _latestParticipants;
 
     private static readonly string LogPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -63,6 +65,51 @@ public partial class App : Application
         if (!NativeTaskbar.EnsureRunningOnInteractiveDesktop(e.Args))
         {
             Shutdown();
+            return;
+        }
+
+        if (e.Args.Contains("--test-toast"))
+        {
+            base.OnStartup(e);
+            using var theme = new ThemeWatcher();
+            ApplyTheme(theme.Current.IsLight);
+
+            var prompt = FocusReminderPromptProvider.Build(
+                activeMinutes: 5,
+                reminderNumber: 1,
+                phase: "left_table",
+                participants: 0,
+                preCommitMinutes: AppSettings.Current.FocusReminderPreCommitMinutes);
+
+            var toastService = new WindowsToastService();
+            bool sent = !TrayIconManager.IsWindowsSuppressingBalloonTips(out _) &&
+                toastService.TryShowReminder(
+                    prompt,
+                    onStartWarmup: () => Dispatcher.BeginInvoke(() =>
+                    {
+                        BrowserLauncher.OpenUrl(AppSettings.Current.WebUrl);
+                        Shutdown();
+                    }),
+                    onPreCommit: () => Dispatcher.BeginInvoke(() => Shutdown()),
+                    onFailedFallback: () => Dispatcher.BeginInvoke(() =>
+                    {
+                        FocusReminderToast.ShowReminder(
+                            prompt,
+                            () => { BrowserLauncher.OpenUrl(AppSettings.Current.WebUrl); Shutdown(); },
+                            Shutdown);
+                    }));
+
+            if (!sent)
+            {
+                FocusReminderToast.ShowReminder(
+                    prompt,
+                    () => { BrowserLauncher.OpenUrl(AppSettings.Current.WebUrl); Shutdown(); },
+                    Shutdown);
+            }
+
+            var exitTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
+            exitTimer.Tick += (_, _) => Shutdown();
+            exitTimer.Start();
             return;
         }
 
@@ -115,8 +162,10 @@ public partial class App : Application
                 {
                     _focusReminderEngine?.UpdateSettings(newSettings);
                     _taskbarWindow?.SetFocusReminderChecked(newSettings.FocusReminderEnabled);
+                    _taskbarWindow?.RefreshSettings();
                     _trayManager?.SetFocusReminderChecked(newSettings.FocusReminderEnabled);
-                    Log($"Settings reloaded from settings.json: InitialMins={newSettings.FocusReminderInitialMinutes}, RepeatMins={newSettings.FocusReminderRepeatMinutes}, Enabled={newSettings.FocusReminderEnabled}");
+                    _trayManager?.RefreshSettings();
+                    Log($"Settings reloaded from settings.json: InitialMins={newSettings.FocusReminderInitialMinutes}, Backoff=[{string.Join(",", newSettings.FocusReminderBackoffMinutes)}], PreCommitMins={newSettings.FocusReminderPreCommitMinutes}, Enabled={newSettings.FocusReminderEnabled}");
                 });
             };
             Log("Settings loaded");
@@ -139,12 +188,67 @@ public partial class App : Application
             _trayManager = new TrayIconManager();
             Log("TrayIconManager initialized");
 
+            void OpenStudyCafeOrSignIn()
+            {
+                if (_authService?.CurrentSession == null)
+                {
+                    _ = Task.Run(async () =>
+                    {
+                        try { if (_authService != null) await _authService.SignInWithGoogleAsync(); }
+                        catch (Exception ex) { Log($"Sign-in error: {ex.Message}"); }
+                    });
+                    return;
+                }
+
+                var url = AppSettings.Current.WebUrl;
+                if (string.IsNullOrWhiteSpace(url))
+                {
+                    url = AppSettings.DefaultWebUrl;
+                }
+                BrowserLauncher.OpenUrl(url);
+            }
+
             _focusReminderEngine = new FocusReminderEngine(settings);
-            _focusReminderEngine.ReminderTriggered += mins =>
+            _focusReminderEngine.ReminderTriggered += trigger =>
             {
                 Dispatcher.Invoke(() =>
                 {
-                    _trayManager?.ShowFocusReminderNotification(mins);
+                    var prompt = FocusReminderPromptProvider.Build(
+                        trigger.TotalActiveUnfocusedMinutes,
+                        trigger.ReminderNumber,
+                        _latestPhase,
+                        _latestParticipants,
+                        AppSettings.Current.FocusReminderPreCommitMinutes);
+
+                    _trayManager?.ShowFocusReminderNotification(
+                        prompt,
+                        onStartWarmup: () => Dispatcher.BeginInvoke(() =>
+                        {
+                            _focusReminderEngine?.AcknowledgeOpeningCafe();
+                            _trayManager?.DismissActiveReminders();
+                            OpenStudyCafeOrSignIn();
+                        }),
+                        onPreCommit: () => Dispatcher.BeginInvoke(() =>
+                        {
+                            _trayManager?.DismissActiveReminders();
+                            _focusReminderEngine?.StartPreCommitment();
+                        }));
+                });
+            };
+            _focusReminderEngine.PreCommitmentChanged += remainingSec =>
+            {
+                Dispatcher.Invoke(() =>
+                {
+                    _taskbarWindow?.UpdatePreCommitCountdown(remainingSec);
+                    _trayManager?.UpdatePreCommitCountdown(remainingSec);
+                });
+            };
+            _focusReminderEngine.PreCommitmentCompleted += () =>
+            {
+                Dispatcher.Invoke(() =>
+                {
+                    _trayManager?.DismissActiveReminders();
+                    OpenStudyCafeOrSignIn();
                 });
             };
             _focusReminderEngine.HookRecoveryRequested += () =>
@@ -172,17 +276,32 @@ public partial class App : Application
                 _trayManager?.SetFocusReminderChecked(enabled);
             };
 
+            _trayManager.PreCommitRequested += () =>
+            {
+                _trayManager?.DismissActiveReminders();
+                _focusReminderEngine?.StartPreCommitment();
+            };
+            _trayManager.CancelPreCommitRequested += () => _focusReminderEngine?.CancelPreCommitment();
+            _taskbarWindow.PreCommitRequested += () =>
+            {
+                _trayManager?.DismissActiveReminders();
+                _focusReminderEngine?.StartPreCommitment();
+            };
+            _taskbarWindow.CancelPreCommitRequested += () => _focusReminderEngine?.CancelPreCommitment();
+
             _timerEngine.StateChanged += (formattedTime, phase, participants, isPaused) =>
             {
+                _latestPhase = phase;
+                _latestParticipants = participants;
                 _focusReminderEngine?.UpdateTimerState(phase, isPaused);
                 Dispatcher.Invoke(() =>
                 {
                     if ((phase == "work" || phase == "work_overtime" || phase == "break") && !isPaused)
                     {
-                        FocusReminderToast.DismissActive();
+                        _trayManager?.DismissActiveReminders();
                     }
-                    _taskbarWindow.UpdateTimerState(formattedTime, phase, participants, isPaused);
-                    _trayManager.UpdateStatus(formattedTime, phase, participants, isPaused);
+                    _taskbarWindow?.UpdateTimerState(formattedTime, phase, participants, isPaused);
+                    _trayManager?.UpdateStatus(formattedTime, phase, participants, isPaused);
                 });
             };
 
@@ -298,7 +417,7 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
-        FocusReminderToast.DismissActive();
+        _trayManager?.DismissActiveReminders();
         _inputHook?.Dispose();
         _focusReminderEngine?.Dispose();
         _supabaseService?.Dispose();
